@@ -534,7 +534,7 @@ LEFT JOIN P2P_Pokemon p
 LEFT JOIN P2P_Connectors c 
     ON LOWER(d.PCSwitch) = 'connectors' AND d.EntityID = c.ID
 WHERE d.PathComplete = 1 
-GROUP BY d.GuildID, d.UserID
+GROUP BY d.GuildID, d.UserID;
 
 
 CREATE VIEW if not exists GamblingUnlockMetricsView AS
