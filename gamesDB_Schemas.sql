@@ -424,7 +424,8 @@ CREATE TABLE IF NOT EXISTS P2P_PathTracker (
 CREATE TABLE IF NOT EXISTS P2P_ConnectorInfo (
 	"ID"		INTEGER PRIMARY KEY,
 	"Name"		TEXT NOT NULL,
-	"Tier"		INTEGER NOT NULL --0=core, 1=lifeline, 2=bonus
+	"Tier"		INTEGER NOT NULL, --0=core, 1=lifeline, 2=bonus
+	"SortOrder"	INTEGER
 );
 	
 CREATE TABLE IF NOT EXISTS P2P_DailyMasterList (
