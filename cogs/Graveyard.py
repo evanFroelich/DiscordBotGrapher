@@ -395,3 +395,190 @@ if splitstr[0]=='top3':
                 await message.channel.send(len(role.members))
 
 
+class ConnectionSelect(discord.ui.Select):
+    def __init__(self, connection, target_ID, target_name, steps, stepCount, path_id):
+        self.target_id = target_ID
+        self.target_name = target_name
+        self.steps = steps
+        self.stepCount = stepCount
+        self.path_id = path_id
+        gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+        gamesDB_conn.row_factory = sqlite3.Row
+        gamesDB_curs = gamesDB_conn.cursor()
+        options = []
+        self.from_id = connection
+        options = [discord.SelectOption(label=l, value=v)
+           for l, v in get_connector_options(gamesDB_curs, connection)]
+        gamesDB_curs.close()
+        gamesDB_conn.close()
+        super().__init__(placeholder="Select a connection...", min_values=1, max_values=1, options=options)
+
+
+    async def callback(self, interaction: discord.Interaction):
+        selected_id = int(self.values[0])
+        label = next(o.label for o in self.options if o.value == self.values[0])
+        steps = self.steps + [label]
+        view = discord.ui.View()
+        view.add_item(PokeSelect(connection=selected_id, target_ID=self.target_id,
+                                 target_name=self.target_name, steps=steps,
+                                 stepCount=self.stepCount, path_id=self.path_id, from_id=self.from_id)) 
+        stepsLabel = format_steps(steps)
+        await interaction.response.edit_message(
+            content=f"Selected connector: {label}\nGoal -> {self.target_name}\nSteps -> {stepsLabel}",
+            view=view)
+
+
+
+
+class PokeSelect(discord.ui.Select):
+    def __init__(self, connection, target_ID, target_name, steps, stepCount, path_id, from_id):
+        self.target_id = target_ID
+        self.target_name = target_name
+        self.steps = steps
+        self.stepCount = stepCount
+        self.path_id = path_id
+        self.from_id = from_id
+        self.connector_id = connection
+        gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+        gamesDB_conn.row_factory = sqlite3.Row
+        gamesDB_curs = gamesDB_conn.cursor()
+        options = []
+        #select every row where the connection number is in the json list of ConnectionList in the table P2P_Pokemon
+        # gamesDB_curs.execute('''SELECT p.ID, p.Name FROM P2P_connectors c JOIN json_each(c.ConnectionList) j JOIN P2P_Pokemon p on p.ID = j.value WHERE c.ID = ? order by p.ID''', (connection,))
+        # connectors = gamesDB_curs.fetchall()
+        connectors = get_pokemon_for_connectors(gamesDB_curs, connection)[:25]
+        gamesDB_curs.close()
+        gamesDB_conn.close()
+        options = [discord.SelectOption(label=p['Name'], value=str(p['ID'])) for p in connectors]
+        # if connectors:
+        #     #add each connector to the options list with the label being the Type, Name, and Variant, and the value being the connection number
+        #     for connector in connectors:
+        #         options.append(discord.SelectOption(label=f"{connector['Name']}", value=str(connector['ID'])))
+        super().__init__(placeholder="Select a Pokémon...", min_values=1, max_values=1, options=options)
+
+
+    async def callback(self, interaction: discord.Interaction):
+        #get the selected ID from the select menu
+        selected_id = int(self.values[0])
+        gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+        gamesDB_conn.row_factory = sqlite3.Row
+        gamesDB_curs = gamesDB_conn.cursor()
+        gamesDB_curs.execute('''SELECT * FROM P2P_Pokemon WHERE ID = ?''', (selected_id,))
+        pokemon = gamesDB_curs.fetchone()
+        gamesDB_curs.execute('''INSERT INTO P2P_StepTracker ("GameID", "StepNumber", "FromID", "ConnectorID", "ToID")
+                        VALUES (?, ?, ?, ?, ?)''',
+                        (self.path_id, self.stepCount + 1, self.from_id, self.connector_id, pokemon['ID']))
+        gamesDB_conn.commit()
+        gamesDB_curs.close()
+        gamesDB_conn.close()
+        #check if thats our goal pokemon
+        if pokemon['ID'] == self.target_id:
+            gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+            gamesDB_curs = gamesDB_conn.cursor()
+            gamesDB_curs.execute('''UPDATE P2P_PathTracker SET StepCount = ?, FinishedAt = CURRENT_TIMESTAMP WHERE  ID = ?''', (self.stepCount+1, self.path_id))
+            gamesDB_conn.commit()
+            gamesDB_curs.close()
+            gamesDB_conn.close()
+            stepsLabel = format_steps(self.steps + [pokemon['Name']])
+            await interaction.response.edit_message(content=f"Congratulations! You have reached your goal Pokémon: {pokemon['Name']} in {self.stepCount+1} steps\nv- Steps -v \n{stepsLabel}", view=None)
+            return
+        view=discord.ui.View()
+        view.add_item(ConnectionSelect(connection=pokemon['ID'], target_ID=self.target_id, target_name=self.target_name, steps=self.steps + [pokemon['Name']], stepCount=self.stepCount+1, path_id=self.path_id))
+        #stepsLabel = ' -> '.join(self.steps + [pokemon['Name']])
+        stepsLabel = format_steps(self.steps + [pokemon['Name']])
+        await interaction.response.edit_message(content=f"Selected Pokémon: {pokemon['Name']}\nGoal -> {self.target_name}\nSteps -> {stepsLabel}", view=view)
+
+
+stepsParNumber = masterRow['ShortestSteps']
+                games_curs.execute('''SELECT ID, UserID, Difficulty, StepCount, FinishedAt FROM P2P_PathTracker WHERE GuildID = ? AND date(StartedAt) = date('now', 'localtime') and Difficulty = ? order by StepCount desc''', (guildID["GuildID"], masterRow['Difficulty']))
+                matchResults = games_curs.fetchall()
+                for matchRow in matchResults:
+                    if not matchRow['FinishedAt']:
+                        matchScore = 0
+                    else:
+                        matchScore = 1000 - 100*(int(matchRow['StepCount']) - stepsParNumber)
+                    if masterRow['Difficulty'] == 1:
+                        easyMatchResults.append((matchRow['UserID'], matchScore))
+                    elif masterRow['Difficulty'] == 2:
+                        mediumMatchResults.append((matchRow['UserID'], matchScore))
+                    elif masterRow['Difficulty'] == 3:
+                        hardMatchResults.append((matchRow['UserID'], matchScore))
+
+
+@tasks.loop(time=time(hour=23, minute=50, second=0, tzinfo=zoneinfo.ZoneInfo("America/Los_Angeles")))
+#@tasks.loop(hours=1)
+async def daily_poke2poke_leaderboard():
+    print("Running daily_poke2poke_leaderboard task")
+    games_conn=sqlite3.connect("games.db",timeout=10)
+    games_conn.row_factory = sqlite3.Row
+    games_curs=games_conn.cursor()
+    games_curs.execute('''UPDATE P2P_DailyMasterList SET GameStatus = "Closed" WHERE Date = date('now', 'localtime')''')
+    games_conn.commit()
+    games_curs.execute('''SELECT GuildID, FlagShameChannel, ShameChannel from ServerSettings''')
+    guilds=games_curs.fetchall()
+    games_curs.execute('''SELECT ID, Difficulty, ShortestSteps FROM P2P_DailyMasterList WHERE Date = date('now', 'localtime')''')
+    masterList = games_curs.fetchall()
+    games_curs.execute('''SELECT ID, Difficulty, ShortestSteps FROM P2P_DailyMasterList WHERE Date = date('now', 'localtime')''')
+    masterList = games_curs.fetchall()
+    global_stats = {m['Difficulty']: build_step_stats(games_curs, m['Difficulty']) for m in masterList}
+    for guildID in guilds:
+        if guildID["GuildID"] not in [guild.id for guild in client.guilds]:
+            continue
+        if guildID["FlagShameChannel"]==1 and guildID["ShameChannel"]:
+            
+            
+            easyMatchResults=[]
+            mediumMatchResults=[]
+            hardMatchResults=[]
+            for masterRow in masterList:
+                stepsParNumber = masterRow['ShortestSteps']
+                games_curs.execute('''SELECT ID, UserID, Difficulty, StepCount, FinishedAt FROM P2P_PathTracker WHERE GuildID = ? AND date(StartedAt) = date('now', 'localtime') and Difficulty = ? order by StepCount desc''', (guildID["GuildID"], masterRow['Difficulty']))
+                matchResults = games_curs.fetchall()
+
+                # pass 1: which players took each step (finished games only)
+                finished_ids = [m['ID'] for m in matchResults if m['FinishedAt']]
+                step_players = {}      # step key -> set of UserIDs
+                game_steps = {}        # GameID -> list of step keys
+                if finished_ids:
+                    placeholders = ",".join("?" * len(finished_ids))
+                    games_curs.execute(f'''SELECT s.GameID, s.FromID, s.ToID, c.Type, c.Name, p.UserID
+                                           FROM P2P_StepTracker s
+                                           JOIN P2P_PathTracker p ON p.ID = s.GameID
+                                           JOIN P2P_Connectors c ON c.ID = s.ConnectorID
+                                           WHERE s.GameID IN ({placeholders})''', finished_ids)
+                    for r in games_curs.fetchall():
+                        key = (r['FromID'], r['Type'], r['Name'], r['ToID'])   # connector by Type+Name, so merged trainers match
+                        game_steps.setdefault(r['GameID'], []).append(key)
+                        step_players.setdefault(key, set()).add(r['UserID'])
+                total_players = len({m['UserID'] for m in matchResults if m['FinishedAt']})
+
+                # pass 2: score each game
+                for matchRow in matchResults:
+                    if not matchRow['FinishedAt']:
+                        matchScore = 0
+                    else:
+                        base = max(100, 1000 - 100*(int(matchRow['StepCount']) - stepsParNumber))
+                        matchScore = base - uniqueness_penalty(game_steps.get(matchRow['ID'], []), step_players, total_players)
+                    if masterRow['Difficulty'] == 1:
+                        easyMatchResults.append((matchRow['UserID'], matchScore))
+                    elif masterRow['Difficulty'] == 2:
+                        mediumMatchResults.append((matchRow['UserID'], matchScore))
+                    elif masterRow['Difficulty'] == 3:
+                        hardMatchResults.append((matchRow['UserID'], matchScore))
+            dailyMatchScoreEmbed=discord.Embed(title=f"Daily Match Scores for: {datetime.now().date()} ", description="", color=0x00ff00)
+            #sort the 3 match results lists by score in descending order
+            easyMatchResults.sort(key=lambda x: x[1], reverse=True)
+            mediumMatchResults.sort(key=lambda x: x[1], reverse=True)
+            hardMatchResults.sort(key=lambda x: x[1], reverse=True)
+            #check if there are no results for a difficulty and if none, omit the add field all together
+            if easyMatchResults != []:
+                dailyMatchScoreEmbed.add_field(name="Easy", value="\n".join([f"<@{userID}>: {score}" for userID, score in easyMatchResults]), inline=False)
+            if mediumMatchResults != []:
+                dailyMatchScoreEmbed.add_field(name="Medium", value="\n".join([f"<@{userID}>: {score}" for userID, score in mediumMatchResults]), inline=False)
+            if hardMatchResults != []:
+                dailyMatchScoreEmbed.add_field(name="Hard", value="\n".join([f"<@{userID}>: {score}" for userID, score in hardMatchResults]), inline=False)
+                #also check if there are no results at all and if so, dont even send the message
+            if guildID["FlagShameChannel"]==1 and guildID["ShameChannel"] and (easyMatchResults != [] or mediumMatchResults != [] or hardMatchResults != []):
+                channel = client.get_channel(guildID["ShameChannel"])
+                await channel.send(embed=dailyMatchScoreEmbed, allowed_mentions=discord.AllowedMentions.none())
+            

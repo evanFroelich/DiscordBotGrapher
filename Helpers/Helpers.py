@@ -9,6 +9,7 @@ PST = ZoneInfo("America/Los_Angeles")
 import json
 import context
 import logging
+from collections import deque
 
 async def ButtonLockout(interaction: discord.Interaction):
     gamesDB = "games.db"
@@ -902,3 +903,233 @@ async def boil_doku_board(board: dict, date: str, guildID: str):
     print(f"Number of solutions per cell: {numSolutions}")
     
     return numSolutions
+
+
+
+def load_graph(db_path="games.db", max_members=None):
+    """P2P_Connectors -> (pokemon_to_connectors, connector_members).
+ 
+    connector_members:     {(Type, Name): {pokemon ids}}   variant rows merged, like your dropdowns
+    pokemon_to_connectors: {pokemon id: [(Type, Name), ...]}
+    """
+    conn = sqlite3.connect(db_path, timeout=10)
+    rows = conn.execute('SELECT "Type", "Name", "ConnectionList" FROM P2P_Connectors WHERE Visibility = 1').fetchall()
+    conn.close()
+ 
+    connector_members = {}
+    for ctype, name, conn_list in rows:
+        connector_members.setdefault((ctype, name), set()).update(json.loads(conn_list))
+ 
+    if max_members is not None:
+        connector_members = {k: v for k, v in connector_members.items() if len(v) <= max_members}
+ 
+    pokemon_to_connectors = {}
+    for key, ids in connector_members.items():
+        for pid in ids:
+            pokemon_to_connectors.setdefault(pid, []).append(key)
+    return pokemon_to_connectors, connector_members
+ 
+ 
+def load_tiers(db_path="games.db"):
+    """P2P_ConnectorInfo -> {type name (lowercase): (ConnectorInfo ID, Tier)}.
+ 
+    P2P_Connectors.Type is matched to P2P_ConnectorInfo.Name by name, ignoring case.
+    """
+    conn = sqlite3.connect(db_path, timeout=10)
+    rows = conn.execute('SELECT "ID", "Name", "Tier" FROM P2P_ConnectorInfo').fetchall()
+    conn.close()
+    return {name.strip().lower(): (cid, tier) for cid, name, tier in rows}
+
+class Rules:
+    """Built from one P2P_DailyMasterList row (a dict or sqlite3.Row with 'Lifelines' and
+    'LifelineUses'). Answers one question for every connector: free, costs a use, or banned?"""
+ 
+    def __init__(self, daily_row, tiers):
+        self.tiers = tiers
+        self.allowed = set(json.loads(daily_row["Lifelines"] or "[]"))   # ConnectorInfo IDs
+        uses = daily_row["LifelineUses"]
+        self.infinite = uses < 0                  # -1 = unlimited
+        self.budget = 0 if self.infinite else uses
+ 
+    def _info(self, key):
+        info = self.tiers.get(key[0].strip().lower())
+        if info is None:
+            raise ValueError(f"Connector type {key[0]!r} is not in P2P_ConnectorInfo")
+        return info
+ 
+    def is_lifeline(self, key):
+        return self._info(key)[1] == 1
+ 
+    def cost(self, key):
+        """0 = free, 1 = spends a lifeline use, None = banned."""
+        info_id, tier = self._info(key)
+        if tier == 0:
+            return 0                              # core connector
+        if info_id not in self.allowed:
+            return None                           # lifeline that isn't available today
+        return 0 if self.infinite else 1
+
+def make_daily_row(difficulty, tiers, start=None, target=None, rng=random):
+    """The values to store in P2P_DailyMasterList for a difficulty.
+ 
+    0: every lifeline, unlimited uses     1: every lifeline, 1 use shared between them
+    2: one random lifeline, 1 use         3: no lifelines
+    """
+    lifeline_ids = sorted(cid for cid, tier in tiers.values() if tier == 1)
+    if difficulty == 0:
+        ids, uses = lifeline_ids, -1
+    elif difficulty == 1:
+        ids, uses = lifeline_ids, 1
+    elif difficulty == 2:
+        if not lifeline_ids:
+            raise ValueError("no lifeline rows (Tier = 1) in P2P_ConnectorInfo")
+        ids, uses = [rng.choice(lifeline_ids)], 1
+    else:
+        ids, uses = [], 0
+    return {"Difficulty": difficulty, "Lifelines": json.dumps(ids), "LifelineUses": uses,
+            "StartID": start, "TargetID": target}
+
+
+def bfs(start, goal, pokemon_to_connectors, connector_members, rules, max_steps=4):
+    """Shortest legal route from start to goal in at most max_steps steps (helper for analyze).
+ 
+    Returns None if there is none, else a dict with the step count, how many shortest routes
+    there are, and one example route (Pokemon ids and the connector used for each step).
+    """
+    costs = {key: rules.cost(key) for key in connector_members}
+    budget = rules.budget
+ 
+    start_state = (start, 0)                # state = (Pokemon, lifeline uses so far)
+    dist = {start_state: 0}
+    counts = {start_state: 1}
+    parents = {start_state: []}
+    queue = deque([start_state])
+    goal_dist = None
+ 
+    while queue:
+        state = queue.popleft()
+        p, used = state
+        if goal_dist is not None and dist[state] >= goal_dist:
+            break
+        if dist[state] == max_steps:
+            continue
+ 
+        for conn in pokemon_to_connectors.get(p, []):
+            c = costs[conn]
+            if c is None or used + c > budget:
+                continue
+            new_used = used + c
+            for q in connector_members[conn]:
+                if q == p:
+                    continue
+                nxt = (q, new_used)
+                if nxt not in dist:
+                    dist[nxt] = dist[state] + 1
+                    counts[nxt] = 0
+                    parents[nxt] = []
+                    queue.append(nxt)
+                    if q == goal and goal_dist is None:
+                        goal_dist = dist[nxt]
+                if dist[nxt] == dist[state] + 1:
+                    counts[nxt] += counts[state]
+                    parents[nxt].append((state, conn))
+ 
+    if goal_dist is None:
+        return None
+ 
+    goal_states = sorted((s for s in dist if s[0] == goal and dist[s] == goal_dist),
+                         key=lambda s: s[1])   # prefer an example route that spends no lifeline
+    state = goal_states[0]
+    pokemon, connectors = [goal], []
+    while parents[state]:
+        prev_state, conn = parents[state][0]
+        connectors.append(conn)
+        pokemon.append(prev_state[0])
+        state = prev_state
+    pokemon.reverse()
+    connectors.reverse()
+    return {"steps": goal_dist, "num_paths": sum(counts[s] for s in goal_states),
+            "pokemon": pokemon, "connectors": connectors}
+
+def analyze(start, goal, pokemon_to_connectors, connector_members, rules, max_steps=5):
+    """How connected are these two Pokemon under these rules?
+ 
+    Feed in : two Pokemon ids, the graph from load_graph, a Rules object, and how deep to look.
+    Returns : {
+        "start", "goal",
+        "shortest_steps":  fewest steps of any legal route, or None if none within max_steps,
+        "shortest_route":  {"pokemon": [ids...], "connectors": [(Type, Name)...]} or None,
+        "routes_by_steps": {1: n, 2: n, ..., max_steps: n}   number of distinct routes of
+                           EXACTLY that many steps. Using Brock vs. Rock to get from the same
+                           Pokemon to the same Pokemon counts as two routes.
+    }
+ 
+    Routes never come back to the start and stop the moment they reach the goal. Counts are
+    exact for every step count up to (shortest_steps + 1). Beyond that they can include
+    detours that revisit a middle Pokemon (A -> B -> C -> B -> goal), so read those as
+    "at least this many".
+    """
+    if start == goal:
+        raise ValueError("start and goal must be different Pokemon")
+ 
+    costs = {key: rules.cost(key) for key in connector_members}
+    width = rules.budget + 1
+ 
+    # ways[p][u] = number of routes that end on Pokemon p having spent u lifeline uses.
+    ways = {start: [1] + [0] * rules.budget}
+    routes_by_steps = {step: 0 for step in range(1, max_steps + 1)}
+ 
+    for step in range(1, max_steps + 1):
+        active = {conn for p in ways for conn in pokemon_to_connectors.get(p, ())}
+        nxt = {}
+        for conn in active:
+            c = costs[conn]
+            if c is None:
+                continue
+            members = connector_members[conn]
+            # Every Pokemon in a connector can step to every OTHER Pokemon in it, so:
+            # arrivals at q = (everything standing in the connector) - (what's standing on q).
+            totals = [0] * width
+            for p in members:
+                w = ways.get(p)
+                if w:
+                    for u in range(width):
+                        totals[u] += w[u]
+            for q in members:
+                w = ways.get(q)
+                for u in range(width - c):                 # u + c must stay inside the budget
+                    t = totals[u] - (w[u] if w else 0)
+                    if t:
+                        nxt.setdefault(q, [0] * width)[u + c] += t
+        nxt.pop(start, None)                               # routes never return to the start
+        arrived = nxt.pop(goal, None)                      # reaching the goal ends a route
+        routes_by_steps[step] = sum(arrived) if arrived else 0
+        ways = nxt
+        if not ways:
+            break
+ 
+    shortest_steps = next((s for s, n in routes_by_steps.items() if n), None)
+    shortest_route = None
+    if shortest_steps is not None:
+        found = bfs(start, goal, pokemon_to_connectors, connector_members, rules, max_steps)
+        shortest_route = {"pokemon": found["pokemon"], "connectors": found["connectors"]}
+ 
+    return {"start": start, "goal": goal, "shortest_steps": shortest_steps,
+            "shortest_route": shortest_route, "routes_by_steps": routes_by_steps}
+
+def describe(result, names, rules=None):
+    """Readable summary of an analyze() result (one line per step, like your game)."""
+    lines = []
+    route = result["shortest_route"]
+    if route is None:
+        lines.append("No legal route within the step limit.")
+    else:
+        for i, conn in enumerate(route["connectors"]):
+            a, b = route["pokemon"][i], route["pokemon"][i + 1]
+            mark = "  (lifeline)" if rules and rules.is_lifeline(conn) else ""
+            lines.append(f"{names[a]} -> {conn[0]} {conn[1]} -> {names[b]}{mark}")
+    lines.append("Routes by number of steps: " +
+                 ", ".join(f"{k}: {v}" for k, v in result["routes_by_steps"].items()))
+    return "\n".join(lines)
+
+

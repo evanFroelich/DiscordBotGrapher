@@ -11,12 +11,176 @@ import logging
 import re
 import asyncio
 import zoneinfo
+import json
 
-from Helpers.Helpers import award_points, checkIgnoredChannels, smrtGame, achievementTrigger, achievement_leaderboard_generator, delete_later, rank_number_to_rank_name
+from Helpers.Helpers import award_points, checkIgnoredChannels, smrtGame, achievementTrigger, achievement_leaderboard_generator, delete_later, rank_number_to_rank_name, load_graph, load_tiers, Rules, make_daily_row, bfs, analyze, describe
 import context
 from cogs.Trivia import questionSpawner, QuestionStealButton
 
 
+MIN_PLAYERS_FOR_UNIQUENESS = 2     # below this, nobody is penalized
+
+def uniqueness_penalty(steps, step_players, total_players):
+    """0-99 points. steps = this game's step keys, step_players = {step key: set of UserIDs who took it}."""
+    if total_players < MIN_PLAYERS_FOR_UNIQUENESS or not steps:
+        return 0
+    # per step: share of the OTHER players who also took it (0 = unique, 1 = everyone)
+    pops = [(len(step_players[k]) - 1) / (total_players - 1) for k in steps]
+    return round(99 * sum(pops) / len(pops))
+
+def build_step_stats(cursor, difficulty):
+    """Step popularity across ALL servers for today's puzzle at this difficulty."""
+    where = '''p.Difficulty = ? AND p.FinishedAt IS NOT NULL
+               AND date(p.StartedAt) = date('now', 'localtime')'''     # keep identical to your per-guild query
+    cursor.execute(f'''SELECT s.GameID, s.FromID, s.ToID, c.Type, c.Name, p.UserID
+                       FROM P2P_StepTracker s
+                       JOIN P2P_PathTracker p ON p.ID = s.GameID
+                       JOIN P2P_Connectors c ON c.ID = s.ConnectorID
+                       WHERE {where}''', (difficulty,))
+    step_players, game_steps = {}, {}
+    for r in cursor.fetchall():
+        key = (r['FromID'], r['Type'], r['Name'], r['ToID'])
+        game_steps.setdefault(r['GameID'], []).append(key)
+        step_players.setdefault(key, set()).add(r['UserID'])
+    cursor.execute(f'''SELECT COUNT(DISTINCT p.UserID) AS n FROM P2P_PathTracker p WHERE {where}''', (difficulty,))
+    return step_players, game_steps, cursor.fetchone()['n']
+
+def add_ranks(results):
+    """results: tuples already sorted by score, high to low. Equal scores share a rank (1, 2, 2, 4)."""
+    ranked, last_score, last_rank = [], None, 0
+    for pos, r in enumerate(results, start=1):
+        if r[1] != last_score:
+            last_rank, last_score = pos, r[1]
+        ranked.append((*r, last_rank))
+    return ranked
+
+@tasks.loop(time=time(hour=23, minute=50, second=0, tzinfo=zoneinfo.ZoneInfo("America/Los_Angeles")))
+#@tasks.loop(hours=1)
+async def daily_poke2poke_leaderboard():
+    print("Running daily_poke2poke_leaderboard task")
+    games_conn=sqlite3.connect("games.db",timeout=10)
+    games_conn.row_factory = sqlite3.Row
+    games_curs=games_conn.cursor()
+    games_curs.execute('''UPDATE P2P_DailyMasterList SET GameStatus = "Closed" WHERE Date = date('now', 'localtime')''')
+    games_conn.commit()
+    games_curs.execute('''SELECT GuildID, FlagShameChannel, ShameChannel from ServerSettings''')
+    guilds=games_curs.fetchall()
+    games_curs.execute('''SELECT ID, Difficulty, ShortestSteps FROM P2P_DailyMasterList WHERE Date = date('now', 'localtime')''')
+    masterList = games_curs.fetchall()
+    games_curs.execute('''SELECT ID, Difficulty, ShortestSteps FROM P2P_DailyMasterList WHERE Date = date('now', 'localtime')''')
+    masterList = games_curs.fetchall()
+    global_stats = {m['Difficulty']: build_step_stats(games_curs, m['Difficulty']) for m in masterList}
+    for guildID in guilds:
+        if guildID["GuildID"] not in [guild.id for guild in client.guilds]:
+            continue
+        if guildID["FlagShameChannel"]==1 and guildID["ShameChannel"]:
+            
+            
+            easyMatchResults=[]
+            mediumMatchResults=[]
+            hardMatchResults=[]
+            for masterRow in masterList:
+                stepsParNumber = masterRow['ShortestSteps']
+                games_curs.execute('''SELECT ID, UserID, Difficulty, StepCount, FinishedAt FROM P2P_PathTracker WHERE GuildID = ? AND date(StartedAt) = date('now', 'localtime') and Difficulty = ? order by StepCount desc''', (guildID["GuildID"], masterRow['Difficulty']))
+                matchResults = games_curs.fetchall()
+
+                # pass 1: which players took each step (finished games only)
+                step_players, game_steps, total_players = global_stats[masterRow['Difficulty']]
+
+                # pass 2: score each game
+                for matchRow in matchResults:
+                    if not matchRow['FinishedAt']:
+                        parScore, uniqScore, matchScore = 0, 0, 0
+                    else:
+                        base = max(100, 1000 - 100*(int(matchRow['StepCount']) - stepsParNumber))
+                        penalty = uniqueness_penalty(game_steps.get(matchRow['ID'], []), step_players, total_players)
+                        parScore = base - 100
+                        uniqScore = 100 - penalty
+                        matchScore = parScore + uniqScore
+                    result = (matchRow['UserID'], matchScore, parScore, uniqScore)
+                    if masterRow['Difficulty'] == 1:
+                        easyMatchResults.append(result)
+                    elif masterRow['Difficulty'] == 2:
+                        mediumMatchResults.append(result)
+                    elif masterRow['Difficulty'] == 3:
+                        hardMatchResults.append(result)
+            dailyMatchScoreEmbed=discord.Embed(title=f"Daily Match Scores for: {datetime.now().date()} ", description="", color=0x00ff00)
+            #sort the 3 match results lists by score in descending order
+            easyMatchResults.sort(key=lambda x: x[1], reverse=True)
+            mediumMatchResults.sort(key=lambda x: x[1], reverse=True)
+            hardMatchResults.sort(key=lambda x: x[1], reverse=True)
+            for difficulty, results in ((1, easyMatchResults), (2, mediumMatchResults), (3, hardMatchResults)):
+                for userID, score, parScore, uniqScore, rank in add_ranks(results):
+                    games_curs.execute('''INSERT OR REPLACE INTO P2P_DailyLeaderboards
+                    (GuildID, UserID, Difficulty, TotalScore, ParScore, UniquenessScore, Rank)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)''',
+                    (guildID["GuildID"], userID, difficulty, score, parScore, uniqScore, rank))
+            games_conn.commit()
+            #check if there are no results for a difficulty and if none, omit the add field all together
+            if easyMatchResults != []:
+                dailyMatchScoreEmbed.add_field(name="Easy", value="\n".join([f"<@{r[0]}>: {r[1]}" for r in easyMatchResults]), inline=False)
+            if mediumMatchResults != []:
+                dailyMatchScoreEmbed.add_field(name="Medium", value="\n".join([f"<@{r[0]}>: {r[1]}" for r in mediumMatchResults]), inline=False)
+            if hardMatchResults != []:
+                dailyMatchScoreEmbed.add_field(name="Hard", value="\n".join([f"<@{r[0]}>: {r[1]}" for r in hardMatchResults]), inline=False)
+            if guildID["FlagShameChannel"]==1 and guildID["ShameChannel"] and (easyMatchResults != [] or mediumMatchResults != [] or hardMatchResults != []):
+                print(f"\nSending daily match score embed to shame channel {guildID['ShameChannel']}\n")
+                channel = client.get_channel(guildID["ShameChannel"])
+                await channel.send(embed=dailyMatchScoreEmbed, allowed_mentions=discord.AllowedMentions.none())
+            
+@tasks.loop(time=time(hour=0, minute=5, second=0, tzinfo=zoneinfo.ZoneInfo("America/Los_Angeles")))
+async def create_daily_p2p_matches():
+    print(f"Creating daily P2P matches for {datetime.now().date()}")
+    p2c, members = load_graph()
+    tiers = load_tiers()
+    lifeline_names = {cid: name for name, (cid, tier) in tiers.items() if tier == 1}
+    #db = sqlite3.connect("games.db")
+    gamesDB_conn = sqlite3.connect("games.db")
+    gamesDB_curs = gamesDB_conn.cursor()
+
+    names = dict((row[0], row[1]) for row in gamesDB_curs.execute('SELECT "PokeID", "Name" FROM P2P_Pokemon'))
+    #gamesDB_conn.close()
+
+    #a, b = random.sample(list(p2c), 2)
+    #print(f"{names[a]} -> {names[b]}\n")
+    for difficulty in range(4):
+        if difficulty == 0:
+            continue
+        escape=0
+        while escape == 0:
+            a, b = random.sample(list(p2c), 2)
+            #print(f"{names[a]} -> {names[b]}")
+            row = make_daily_row(difficulty, tiers, start=a, target=b)
+            baseClearRow = make_daily_row(3, tiers, start=a, target=b)
+            rules = Rules(row, tiers)
+            baseClearRules = Rules(baseClearRow, tiers)
+            avail = [lifeline_names[i] for i in json.loads(row["Lifelines"])]
+            uses = "unlimited" if rules.infinite else rules.budget
+            #check if shortest_steps is none
+            analysis = analyze(a, b, p2c, members, rules, max_steps=5)
+            baseClearAnalysis = analyze(a, b, p2c, members, baseClearRules, max_steps=5)
+            if difficulty == 0:#doesnt exist
+                if analysis["shortest_steps"] is not None:
+                    escape = 1
+            elif difficulty == 1:
+                if baseClearAnalysis["shortest_steps"] is not None and baseClearAnalysis["shortest_steps"] < 3 and baseClearAnalysis["shortest_steps"] > 1 and analysis["shortest_steps"] > 1 and baseClearAnalysis["routes_by_steps"][2] >= 5:
+                    escape = 1
+            elif difficulty == 2:
+                if baseClearAnalysis["shortest_steps"] is not None and baseClearAnalysis["shortest_steps"] < 5 and baseClearAnalysis["shortest_steps"] > 1 and analysis["shortest_steps"] > 1:
+                    escape = 1
+            elif difficulty == 3:
+                if analysis["shortest_steps"] is not None and analysis["shortest_steps"] > 2:
+                    escape = 1
+            if escape == 1:
+                print(f"{names[a]} -> {names[b]}")
+                print(f"Difficulty {difficulty}: lifelines {avail}, uses: {uses}, shortest_steps: {analysis['shortest_steps']}")
+                print(describe(analysis, names, rules))
+                print()
+                #insert into database
+                gamesDB_curs.execute('''INSERT INTO P2P_DailyMasterList ("Difficulty", "Lifelines", "LifelineUses", "StartID", "TargetID", "ShortestSteps", "ShortestRoute", "ShortestRouteStepCounts") 
+                                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)''', (difficulty, json.dumps([cid for cid, name in lifeline_names.items() if name in avail]), uses, a, b, analysis["shortest_steps"], json.dumps(analysis["shortest_route"]), json.dumps(analysis["routes_by_steps"])))
+                gamesDB_conn.commit()
+    gamesDB_conn.close()
 
 @tasks.loop(time=time(hour=23, minute=55, second=0, tzinfo=zoneinfo.ZoneInfo("America/Los_Angeles")))
 async def daily_question_leaderboard():
@@ -317,6 +481,58 @@ async def monthly_ranked_dice_reset():
     games_curs.close()
     games_conn.close()
 
+
+##ALL TEMP CODE###################
+import os, re, sqlite3, unicodedata
+
+OWNER_ID = 100344687029665792            # your Discord user ID
+IMG_ROOT = "p2p_images/connectors"
+IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+def slugify(text):                        # paste your EXACT slugify from p2p_make_image_folders.py
+    text = text.replace("'", "").replace("\u2019", "")
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    text = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return text or "unnamed"
+
+def find_types(slug):
+    db = sqlite3.connect("games.db")
+    rows = db.execute("SELECT DISTINCT Type, Name FROM P2P_Connectors "
+                      "WHERE lower(Type) IN ('route','trainer')").fetchall()
+    db.close()
+    return sorted({t.lower() for t, n in rows if slugify(n) == slug})
+
+def missing_count(ctype):
+    base = os.path.join(IMG_ROOT, ctype)
+    return sum(1 for d in os.listdir(base)
+               if not any(f.lower().endswith(IMG_EXTS) for f in os.listdir(os.path.join(base, d))))
+
+async def handle_image_dm(message):
+    att = message.attachments[0]
+    if not (att.content_type or "").startswith("image/"):
+        return
+    text = message.content.strip()
+    forced = None
+    m = re.match(r"^([rt]):\s*(.+)$", text, re.I)      # optional "r:" or "t:" prefix
+    if m:
+        forced = {"r": "route", "t": "trainer"}[m.group(1).lower()]
+        text = m.group(2)
+    slug = slugify(text)
+    types = [forced] if forced else find_types(slug)
+    if not types:
+        return await message.reply(f"No route/trainer named '{text}'.")
+    if len(types) > 1:
+        return await message.reply("Both a route and a trainer match. Prefix with `r:` or `t:`.")
+    folder = os.path.join(IMG_ROOT, types[0], slug)
+    if not os.path.isdir(folder):
+        return await message.reply(f"No folder at {folder}. Run the folder script first.")
+    for f in os.listdir(folder):                        # keep exactly one image per folder
+        if f.lower().endswith(IMG_EXTS):
+            os.remove(os.path.join(folder, f))
+    ext = os.path.splitext(att.filename)[1].lower()
+    await att.save(os.path.join(folder, slug + (ext if ext in IMG_EXTS else ".png")))
+    await message.reply(f"Saved {types[0]}/{slug}. {missing_count(types[0])} {types[0]} folders left.")
+
 class MyClient(commands.Bot):
     ignoreList=[]
     async def on_ready(self):
@@ -385,8 +601,10 @@ class MyClient(commands.Bot):
             grant_ranked_token.start()
         if not monthly_ranked_dice_reset.is_running():
             monthly_ranked_dice_reset.start()
-        #sched.start()
-        #await checkAnswer(question="test",userAnswer="test",correctAnswer="test")
+        if not daily_poke2poke_leaderboard.is_running():
+            daily_poke2poke_leaderboard.start()
+        if not create_daily_p2p_matches.is_running():
+            create_daily_p2p_matches.start()
         await client.tree.sync()
         
     def __init__(self, *, intents, **options):
@@ -468,8 +686,9 @@ class MyClient(commands.Bot):
                     await asyncio.sleep(5)
                     await message.channel.send("https://tenor.com/view/death-stranding-2-sisyphus-on-the-beach-hideo-kojima-mountain-climb-gif-9060768058445058879")
             return
-        
-       
+        ####TEMP CODE FOR HANDLING IMAGE DMS FROM OWNER####
+        if message.guild is None and message.author.id == OWNER_ID and message.attachments:
+            return await handle_image_dm(message)
         #await message.channel.send('<a:bubble_irl:1039925482998743160>')
         #for emoji in message.guild.emojis:
             #print(emoji.name)

@@ -10,7 +10,10 @@ import re
 import time
 import trueskill
 import logging
-from Helpers.Helpers import create_user_db_entry, numToGrade, delete_later, isAuthorized, achievementTrigger, achievement_leaderboard_generator, auction_house_command, ButtonLockout, rank_number_to_rank_name, leaderboard_generator, generate_yesterdays_doku_data
+from collections import deque
+import os
+import unicodedata
+from Helpers.Helpers import create_user_db_entry, numToGrade, delete_later, isAuthorized, achievementTrigger, achievement_leaderboard_generator, auction_house_command, ButtonLockout, rank_number_to_rank_name, leaderboard_generator, generate_yesterdays_doku_data, load_graph, load_tiers, Rules, make_daily_row, bfs, analyze, describe
 
 
 class GradeReport(commands.Cog):
@@ -1049,6 +1052,848 @@ class DDTest(commands.Cog):
         await interaction.followup.send("Done.")
         logging.info(f"DDTest command used by {interaction.user.id} in guild {interaction.guild.id} has completed.")
 
+class PageSelect(discord.ui.Select):
+    def __init__(self, picker, chunk):
+        # opts = [discord.SelectOption(label=l[:100], value=v, default=(v == picker.selected))
+        #         for l, v in chunk]
+        opts = [discord.SelectOption(label=item[0][:100], value=item[1],
+                                emoji=(item[2] if len(item) > 2 else None),
+                                default=(item[1] == picker.selected))
+        for item in chunk]
+        firstName=chunk[0][0]
+        lastName=chunk[-1][0]
+        super().__init__(placeholder=f"Select... (page {picker.page + 1}/{picker.last_page + 1}) [{firstName} - {lastName}]",
+                         min_values=1, max_values=1, options=opts, row=0)
+        self.picker = picker
+
+    async def callback(self, interaction: discord.Interaction):
+        self.picker.selected = self.values[0]      # remember it, don't act on it
+        self.picker.refresh()                      # re-render so Go/Image enable
+        await interaction.response.edit_message(view=self.picker)
+
+
+class PagedPicker(discord.ui.View):
+    PAGE_SIZE = 25
+
+    def __init__(self, options, timeout=300):
+        super().__init__(timeout=timeout)
+        self.options = options                     # list of (label, value)
+        self.page, self.selected, self.select = 0, None, None
+        self.last_page = max(0, (len(options) - 1) // self.PAGE_SIZE)
+        self.refresh()
+
+    async def on_go(self, interaction, value, label):
+        raise NotImplementedError                  # each step overrides this
+
+    async def on_image(self, interaction, value):
+        await interaction.response.send_message("No image yet.", ephemeral=True)
+
+    def refresh(self):
+        if self.select:
+            self.remove_item(self.select)
+        start = self.page * self.PAGE_SIZE
+        self.select = PageSelect(self, self.options[start:start + self.PAGE_SIZE])
+        self.add_item(self.select)
+        self.prev_btn.disabled = self.page == 0
+        self.next_btn.disabled = self.page == self.last_page
+        self.go_btn.disabled = self.selected is None
+        #self.image_btn.disabled = self.selected is None or self.on_image is None
+        self.image_btn.disabled = self.selected is None
+
+    @discord.ui.button(label="◀ Prev", style=discord.ButtonStyle.secondary, row=1)
+    async def prev_btn(self, interaction: discord.Interaction, button):
+        self.page -= 1
+        self.selected = None                       # a pick on a hidden page would be confusing
+        self.refresh()
+        await interaction.response.edit_message(view=self)
+
+    @discord.ui.button(label="Next ▶", style=discord.ButtonStyle.secondary, row=1)
+    async def next_btn(self, interaction: discord.Interaction, button):
+        self.page += 1
+        self.selected = None
+        self.refresh()
+        await interaction.response.edit_message(view=self)
+
+    @discord.ui.button(label="Go", style=discord.ButtonStyle.green, row=1)
+    async def go_btn(self, interaction: discord.Interaction, button):
+        label = next(o[0] for o in self.options if o[1] == self.selected)
+        await self.on_go(interaction, self.selected, label)
+
+    @discord.ui.button(label="Show image", style=discord.ButtonStyle.primary, row=1)
+    async def image_btn(self, interaction: discord.Interaction, button):
+        await self.on_image(interaction, self.selected)
+
+
+class Poke2Poke(commands.Cog):
+    def __init__(self, client: commands.Bot):
+        self.client = client
+
+    @app_commands.command(name="poke2poke")
+    async def poke2poke(self, interaction: discord.Interaction):
+        #check if user is me
+        # if interaction.user.id != 100344687029665792 and interaction.user.id != 865331164646342724:
+        #     await interaction.response.send_message("Not for you.", ephemeral=True)
+        #     return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        view = discord.ui.View()
+        #check if the user is allowed to start the game by seeing if the user has an existing match at each of the 3 difficulty levels in the pathtracker table from today
+        gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+        gamesDB_conn.row_factory = sqlite3.Row
+        gamesDB_curs = gamesDB_conn.cursor()
+        gamesDB_curs.execute('''INSERT INTO CommandLog (GuildID, UserID, CommandName) VALUES (?, ?, ?)''', (interaction.guild.id, interaction.user.id, "poke2poke"))
+        today = datetime.today().date()
+        print(f"Checking existing matches for user {interaction.user.id} in guild {interaction.guild.id} on {today}")
+        gamesDB_curs.execute('''SELECT * FROM P2P_PathTracker WHERE UserID = ? AND DATE(StartedAt) = ?''', (interaction.user.id, today))
+        existing_matches = gamesDB_curs.fetchall()
+        gamesDB_curs.execute('''SELECT GameStatus FROM P2P_DailyMasterList WHERE DATE(Date) = ? AND Difficulty = ?''', (today, 1))
+        easyGameStatus = gamesDB_curs.fetchone()
+        gamesDB_curs.execute('''SELECT GameStatus FROM P2P_DailyMasterList WHERE DATE(Date) = ? AND Difficulty = ?''', (today, 2))
+        mediumGameStatus = gamesDB_curs.fetchone()
+        gamesDB_curs.execute('''SELECT GameStatus FROM P2P_DailyMasterList WHERE DATE(Date) = ? AND Difficulty = ?''', (today, 3))
+        hardGameStatus = gamesDB_curs.fetchone()
+        print(f"Existing matches: {existing_matches}")
+        gamesDB_curs.close()
+        gamesDB_conn.close()
+        view.add_item(StartP2PButton(difficulty=0))
+        matches=[]
+        for existing_match in existing_matches:
+            matches.append(existing_match['Difficulty'])
+        #and make sure that the GameStatus for this difficulty is not "Closed"
+        if easyGameStatus is not None and 1 not in matches and easyGameStatus['GameStatus'] != "Closed": 
+            view.add_item(StartP2PButton(difficulty=1))
+        else:
+            view.add_item(StartP2PButton(difficulty=1, status="red"))
+            #view.children[-1].disabled = True
+            #view.children[-1].style = discord.ButtonStyle.red
+        if mediumGameStatus is not None and 2 not in matches and mediumGameStatus['GameStatus'] != "Closed":
+            view.add_item(StartP2PButton(difficulty=2))
+        else:
+            view.add_item(StartP2PButton(difficulty=2, status="red"))
+        if hardGameStatus is not None and 3 not in matches and hardGameStatus['GameStatus'] != "Closed":
+            view.add_item(StartP2PButton(difficulty=3))
+        else:
+            view.add_item(StartP2PButton(difficulty=3, status="red"))
+        embed = discord.Embed(
+            title="Poke2Poke Game",
+            description="starting...",
+            color=discord.Color.green()
+        )
+        view.add_item(HelpButton())
+        await interaction.followup.send(embed=embed, view=view)
+        logging.info(f"Poke2Poke command used by {interaction.user.id} in guild {interaction.guild.id} has completed.")
+
+class StartP2PButton(discord.ui.Button):
+    def __init__(self, difficulty, status="green"):
+        super().__init__(label="test", style=discord.ButtonStyle.green)
+        self.status = status
+        if self.status == "red":
+            self.style = discord.ButtonStyle.red
+            self.disabled = True
+        elif self.status == "green":
+            self.style = discord.ButtonStyle.green
+        self.difficulty = difficulty
+        if self.difficulty == 1:
+            self.label = "Easy"
+        elif self.difficulty == 2:
+            self.label = "Medium"
+        elif self.difficulty == 3:
+            self.label = "Hard"
+        elif self.difficulty == 0:
+            self.label = "Practice"
+        
+        
+
+    async def callback(self, interaction: discord.Interaction):
+        # Start the Poke2Poke game with the selected Pokémon IDs
+
+        start=0
+        end=0
+        lifelines = []
+        lifeline_uses = 0
+        userID=interaction.user.id
+        stepCount=0
+        if self.difficulty == 0:
+            p2c, members = load_graph()
+            tiers = load_tiers()
+            lifeline_names = {cid: name for name, (cid, tier) in tiers.items() if tier == 1}
+            gamesDB_conn = sqlite3.connect("games.db")
+            gamesDB_curs = gamesDB_conn.cursor()
+            names = dict((row[0], row[1]) for row in gamesDB_curs.execute('SELECT "PokeID", "Name" FROM P2P_Pokemon'))
+            parSteps=-1
+            escape=0
+            while escape == 0:
+                a, b = random.sample(list(p2c), 2)
+                #print(f"{names[a]} -> {names[b]}")
+                row = make_daily_row(self.difficulty, tiers, start=a, target=b)
+                altRow = make_daily_row(3, tiers, start=a, target=b)
+                rules = Rules(row, tiers)
+                altRules = Rules(altRow, tiers)
+                lifelines = [lifeline_names[i] for i in json.loads(row["Lifelines"])]
+                lifelines_list = []
+                for lifeline in lifelines:
+                    gamesDB_curs.execute('''SELECT ID FROM P2P_ConnectorInfo WHERE Name = ?''', (lifeline,))
+                    lifeline_id = gamesDB_curs.fetchone()
+                    if lifeline_id:
+                        lifelines_list.append(lifeline_id[0])
+                lifelines = lifelines_list
+                lifeline_uses = -1 if rules.infinite else rules.budget
+                #check if shortest_steps is none
+                analysis = analyze(a, b, p2c, members, rules, max_steps=5)
+                altAnalysis = analyze(a, b, p2c, members, altRules, max_steps=10)
+                if altAnalysis["shortest_steps"] is not None:
+                    escape = 1
+                    parSteps = altAnalysis["shortest_steps"]
+                if escape == 1:
+                    start = a
+                    end = b
+            gamesDB_curs.close()
+            gamesDB_conn.close()
+        else:
+            gamesdb_conn=sqlite3.connect("games.db",timeout=10)
+            gamesdb_conn.row_factory = sqlite3.Row
+            gamesdb_curs = gamesdb_conn.cursor()
+            #get todays game info for the current difficulty
+            gamesdb_curs.execute('''SELECT StartID, TargetID, Lifelines, LifelineUses, ShortestSteps FROM P2P_DailyMasterList WHERE Difficulty = ? AND Date = ?''', (self.difficulty, datetime.today().date().isoformat()))
+            todays_game = gamesdb_curs.fetchone()
+            start = todays_game['StartID']
+            end = todays_game['TargetID']
+            lifelines = json.loads(todays_game['Lifelines'])
+            lifeline_uses = todays_game['LifelineUses']
+            parSteps = todays_game['ShortestSteps']
+            gamesdb_curs.close()
+            gamesdb_conn.close()
+        gamesdb_conn=sqlite3.connect("games.db",timeout=10)
+        gamesdb_conn.row_factory = sqlite3.Row
+        gamesdb_curs = gamesdb_conn.cursor()
+        gamesdb_curs.execute('''SELECT Name FROM P2P_Pokemon WHERE PokeID = ?''', (start,))
+        pokemon_names = gamesdb_curs.fetchall()
+        gamesdb_curs.execute('''SELECT Name FROM P2P_Pokemon WHERE PokeID = ?''', (end,))
+        pokemon_names += gamesdb_curs.fetchall()
+        print(type(lifelines), lifelines, type(lifeline_uses), lifeline_uses)
+        gamesdb_curs.execute('''INSERT INTO P2P_PathTracker (UserID, GuildID, Difficulty, StartID, TargetID, StepCount, LifelinesAvaliable, LifelineUsesLeft) VALUES (?, ?, ?, ?, ?, ?, ?, ?)''', (userID, interaction.guild.id, self.difficulty, start, end, stepCount, json.dumps(lifelines), lifeline_uses))
+        gamesdb_conn.commit()
+        #then get the ID of the row we just inserted
+        path_id = gamesdb_curs.lastrowid
+        gamesdb_curs.execute('''SELECT LifelinesAvaliable FROM P2P_PathTracker WHERE ID = ?''', (path_id,))
+        lifelines_available = gamesdb_curs.fetchone()
+        lifelines_available = json.loads(lifelines_available['LifelinesAvaliable'])
+        lifelines_list = []
+        if lifelines_available:
+            for lifeline in lifelines_available:
+                gamesdb_curs.execute('''SELECT Name FROM P2P_ConnectorInfo WHERE ID = ?''', (lifeline,))
+                lifeline_name = gamesdb_curs.fetchone()
+                if lifeline_name:
+                    lifelines_list.append(lifeline_name['Name'])
+        lifeline_text = ", ".join(lifelines_list) if lifelines_list else "None"
+        gamesdb_curs.close()
+        gamesdb_conn.close()
+        #await interaction.followup.send(f"Randomly selected Pokémon: {pokemon_names[0]['Name']} and {pokemon_names[1]['Name']}")
+        view = discord.ui.View()
+        view.add_item(FirstPoke(pokemon_id=start, poke_name=pokemon_names[0]['Name'], target_id=end, target_name=pokemon_names[1]['Name'], path_id=path_id))
+        view.add_item(FirstPoke(pokemon_id=end, poke_name=pokemon_names[1]['Name'], target_id=start, target_name=pokemon_names[0]['Name'], path_id=path_id))
+        view.add_item(StartHintButton(startPokeID=start, endPokeID=end, startPokeName=pokemon_names[0]['Name'], endPokeName=pokemon_names[1]['Name']))
+        embed = discord.Embed(
+            title="Poke2Poke Game",
+            description=f"{pokemon_names[0]['Name']} <--> {pokemon_names[1]['Name']}\nPar Steps: {parSteps}",
+            color=discord.Color.green()
+        )
+        embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
+        await interaction.response.edit_message(embed=embed, view=view)
+        logging.info(f"Poke2Poke command used by {interaction.user.id} in guild {interaction.guild.id} has completed.")
+
+class StartHintButton(discord.ui.Button):
+    def __init__(self, startPokeID: int, endPokeID: int, startPokeName: str, endPokeName: str):
+        super().__init__(label="Free Start Hint", style=discord.ButtonStyle.blurple)
+        self.startPokeID = startPokeID
+        self.endPokeID = endPokeID
+        self.startPokeName = startPokeName
+        self.endPokeName = endPokeName
+
+    async def callback(self, interaction: discord.Interaction):
+        games_conn = sqlite3.connect("games.db", timeout=10)
+        games_conn.row_factory = sqlite3.Row
+        games_curs = games_conn.cursor()
+        games_curs.execute('''SELECT c.Type, c.Name
+                      FROM P2P_Connectors c
+                      JOIN P2P_ConnectorInfo ci ON lower(ci.Name) = lower(c.Type)
+                      WHERE ci.Tier = 0
+                        AND c.Visibility = 1
+                        AND EXISTS (SELECT 1 FROM json_each(c.ConnectionList) j
+                                    WHERE j.value = ?)
+                      GROUP BY c.Type, c.Name
+                      ORDER BY (MIN(c.ID) * ((CAST(strftime('%Y%j', 'now', 'localtime') AS INTEGER) * 2654435761) % 2147483647)) % 2147483647,
+                               MIN(c.ID)
+                      LIMIT 3''', (self.startPokeID,))
+        connectorsStart = games_curs.fetchall()
+        games_curs.execute('''SELECT c.Type, c.Name
+                      FROM P2P_Connectors c
+                      JOIN P2P_ConnectorInfo ci ON lower(ci.Name) = lower(c.Type)
+                      WHERE ci.Tier = 0
+                        AND c.Visibility = 1
+                        AND EXISTS (SELECT 1 FROM json_each(c.ConnectionList) j
+                                    WHERE j.value = ?)
+                      GROUP BY c.Type, c.Name
+                      ORDER BY (MIN(c.ID) * ((CAST(strftime('%Y%j', 'now', 'localtime') AS INTEGER) * 2654435761) % 2147483647)) % 2147483647,
+                               MIN(c.ID)
+                      LIMIT 3''', (self.endPokeID,))
+        connectorsEnd = games_curs.fetchall()
+        connectorEnd_names = [c['Name'] for c in connectorsEnd]
+        connectorStart_names = [c['Name'] for c in connectorsStart]
+        startFormatted=""
+        for name in connectorStart_names:
+            startFormatted += f"{name}\n"
+        endFormatted=""
+        for name in connectorEnd_names:
+            endFormatted += f"{name}\n"
+        hintEmbed=discord.Embed(title="Start Hint", description=f"3 random connectors for start and end Pokémon.\n\n{self.startPokeName}:\n{startFormatted}\n{self.endPokeName}:\n{endFormatted}")
+        await interaction.response.send_message(embed=hintEmbed, ephemeral=True)
+        #await interaction.response.send_message(content=f"Hint:", ephemeral=True)
+        games_curs.close()
+        games_conn.close()
+
+class FirstPoke(discord.ui.Button):
+    def __init__(self, pokemon_id: int, poke_name: str, target_id: int, target_name: str, path_id: int):
+        super().__init__(label="Start Poke2Poke Game", style=discord.ButtonStyle.green)
+        self.pokemon_id = pokemon_id
+        self.poke_name = poke_name
+        self.target_id = target_id
+        self.target_name = target_name
+        self.path_id = path_id
+        self.stepCount = 0
+        self.label = f"Start with {self.poke_name}"
+
+    async def callback(self, interaction: discord.Interaction):
+        # Start the Poke2Poke game with the selected Pokémon IDs
+        gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+        gamesDB_conn.row_factory = sqlite3.Row
+        gamesDB_curs = gamesDB_conn.cursor()
+        gamesDB_curs.execute('''UPDATE P2P_PathTracker SET StartID = ?, TargetID = ? WHERE ID = ?''', (self.pokemon_id, self.target_id, self.path_id))
+        gamesDB_conn.commit()
+        gamesDB_curs.execute('''SELECT CurrentDexMode FROM P2P_Globals WHERE ID = 1''')
+        current_dex_mode = gamesDB_curs.fetchone()
+        gamesDB_curs.execute('''SELECT Difficulty FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
+        current_difficulty = gamesDB_curs.fetchone()
+        currentDifficulty = current_difficulty['Difficulty']
+        #get lifelines
+        gamesDB_curs.execute('''SELECT LifelinesAvaliable FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
+        lifelines_available = gamesDB_curs.fetchone()
+        lifelines_available = json.loads(lifelines_available['LifelinesAvaliable'])
+        #if the list is not empty
+        lifelines_list = []
+        if lifelines_available:
+            for lifeline in lifelines_available:
+                gamesDB_curs.execute('''SELECT Name FROM P2P_ConnectorInfo WHERE ID = ?''', (lifeline,))
+                lifeline_name = gamesDB_curs.fetchone()
+                if lifeline_name:
+                    lifelines_list.append(lifeline_name['Name'])
+        lifeline_text = ", ".join(lifelines_list) if lifelines_list else "None"
+        # if currentDifficulty == 0:
+        #     currentDifficulty = 1
+        if currentDifficulty > 0:
+            difficultyInsert = f"D{currentDifficulty}DexEntries"
+            gamesDB_curs.execute(f'''SELECT {difficultyInsert} FROM P2P_DexSettings WHERE Mode = ?''', (current_dex_mode['CurrentDexMode'],))
+            max_dex_entries = gamesDB_curs.fetchone()
+            maxStepsForDex = max_dex_entries[difficultyInsert]
+            gamesDB_curs.execute('''INSERT INTO P2P_DexEntries ("GuildID", "UserID", "PathID", "PCSwitch", "EntityID")
+                                    VALUES (?, ?, ?, ?, ?)''', (interaction.guild.id, interaction.user.id, self.path_id, "Pokemon", int(self.pokemon_id)))
+            gamesDB_conn.commit()
+        gamesDB_curs.close()
+        gamesDB_conn.close()
+        #view = discord.ui.View()
+        #connectionMenu= ConnectionSelect(connection=self.pokemon_id, target_ID=self.target_id, target_name=self.target_name, steps=[f"{self.poke_name}"], stepCount=self.stepCount, path_id=self.path_id)
+        #view.add_item(connectionMenu)
+        view = ConnectionPicker(connection=self.pokemon_id, target_ID=self.target_id,
+                        target_name=self.target_name, steps=[f"{self.poke_name}"],
+                        stepCount=self.stepCount, path_id=self.path_id)
+        embed = discord.Embed(
+            title="Poke2Poke Game",
+            description=f"{self.pokemon_id}: {self.poke_name} -> {self.target_id}: {self.target_name}",
+            color=discord.Color.green()
+        )
+        embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
+        await interaction.response.edit_message(embed=embed, view=view)
+
+IMAGE_ROOT = os.path.join("p2p_images", "connectors")
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+def slugify(text):
+    """Must match slugify() in p2p_make_image_folders.py exactly."""
+    text = text.replace("'", "").replace("\u2019", "")
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    text = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return text or "unnamed"
+
+def find_connector_image(ctype, name):
+    """Path of the first image in p2p_images/connectors/<type>/<name-slug>/, or None."""
+    folder = os.path.join(IMAGE_ROOT, ctype.lower(), slugify(name))
+    if not os.path.isdir(folder):
+        return None
+    images = sorted(f for f in os.listdir(folder) if f.lower().endswith(IMAGE_EXTS))
+    return os.path.join(folder, images[0]) if images else None
+
+class ConnectionPicker(PagedPicker):
+    def __init__(self, connection, target_ID, target_name, steps, stepCount, path_id):
+        self.target_id = target_ID
+        self.target_name = target_name
+        self.steps = steps
+        self.stepCount = stepCount
+        self.path_id = path_id
+        self.from_id = connection
+        self.stepCount = stepCount
+        gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+        gamesDB_conn.row_factory = sqlite3.Row
+        gamesDB_curs = gamesDB_conn.cursor()
+        options = get_connector_options(gamesDB_curs, connection, self.path_id)
+        gamesDB_curs.close()
+        gamesDB_conn.close()
+        super().__init__(options)
+
+    async def on_go(self, interaction, value, label):#start here open db earlier and use the value to yoink the name without the label
+        gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+        gamesDB_conn.row_factory = sqlite3.Row
+        gamesDB_curs = gamesDB_conn.cursor()
+        gamesDB_curs.execute('''SELECT Name FROM P2P_Connectors WHERE ID = ?''', (int(value),))
+        connector_name = gamesDB_curs.fetchone()
+        #steps = self.steps + [label]
+        steps = self.steps + [connector_name['Name']]
+        view = PokemonPicker(connection=int(value), target_ID=self.target_id,
+                             target_name=self.target_name, steps=steps,
+                             stepCount=self.stepCount, path_id=self.path_id,
+                             from_id=self.from_id)
+        #check if the connection was a lifeline
+        
+        gamesDB_curs.execute('''SELECT LifelinesAvaliable, LifelineUsesLeft FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
+        lifelines = gamesDB_curs.fetchone()
+        lifelineList = json.loads(lifelines['LifelinesAvaliable'] or '[]')
+        lifelines_list = []
+        if lifelineList:
+            for lifeline in lifelineList:
+                gamesDB_curs.execute('''SELECT Name FROM P2P_ConnectorInfo WHERE ID = ?''', (lifeline,))
+                lifeline_name = gamesDB_curs.fetchone()
+                if lifeline_name:
+                    lifelines_list.append(lifeline_name['Name'])
+        lifeline_text = ", ".join(lifelines_list) if lifelines_list else "None"
+        gamesDB_curs.execute('''SELECT Type, Name FROM P2P_Connectors WHERE ID = ?''', (int(value),))
+        connector_type_name = gamesDB_curs.fetchone()
+        gamesDB_curs.execute('''SELECT Tier, ID FROM P2P_ConnectorInfo WHERE Name = ?''', (connector_type_name['Type'],))
+        connector_info = gamesDB_curs.fetchone()
+        if connector_info['ID'] in lifelineList and connector_info['Tier'] > 0:
+            gamesDB_curs.execute('''UPDATE P2P_PathTracker SET LifelineUsesLeft = LifelineUsesLeft - 1 WHERE ID = ?''', (self.path_id,))
+            gamesDB_conn.commit()
+        gamesDB_curs.execute('''SELECT CurrentDexMode FROM P2P_Globals WHERE ID = 1''')
+        current_dex_mode = gamesDB_curs.fetchone()
+        gamesDB_curs.execute('''SELECT Difficulty FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
+        current_difficulty = gamesDB_curs.fetchone()
+        currentDifficulty = current_difficulty['Difficulty']
+        # if currentDifficulty == 0:
+        #     currentDifficulty = 1
+        if currentDifficulty > 0:
+            difficultyInsert = f"D{currentDifficulty}DexEntries"
+            gamesDB_curs.execute(f'''SELECT {difficultyInsert} FROM P2P_DexSettings WHERE Mode = ?''', (current_dex_mode['CurrentDexMode'],))
+            max_dex_entries = gamesDB_curs.fetchone()
+            maxStepsForDex = max_dex_entries[difficultyInsert]
+            if self.stepCount < maxStepsForDex:
+                #we can insert into the dex entries table
+                gamesDB_curs.execute('''INSERT INTO P2P_DexEntries ("GuildID", "UserID", "PathID", "PCSwitch", "EntityID")
+                                        VALUES (?, ?, ?, ?, ?)''', (interaction.guild.id, interaction.user.id, self.path_id, "Connectors", int(value)))
+                gamesDB_conn.commit()
+        gamesDB_curs.close()
+        gamesDB_conn.close()
+        embed = discord.Embed(
+            title="Poke2Poke Game",
+            description=f"Selected connector: {label}\nGoal -> {self.target_name}\nSteps -> {format_steps(steps)}",
+            color=discord.Color.green()
+        )
+        embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
+        #await interaction.response.edit_message(embed=embed, view=view)
+        image_path = find_connector_image(connector_type_name['Type'], connector_type_name['Name'])
+        if image_path:
+            ext = os.path.splitext(image_path)[1]
+            embed.set_thumbnail(url=f"attachment://connector{ext}")
+            attachments = [discord.File(image_path, filename=f"connector{ext}")]
+        else:
+            attachments = []
+        await interaction.response.edit_message(embed=embed, view=view, attachments=attachments)
+
+
+    async def on_image(self, interaction, value):
+        gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+        gamesDB_conn.row_factory = sqlite3.Row
+        gamesDB_curs = gamesDB_conn.cursor()
+        gamesDB_curs.execute('''SELECT Type, Name FROM P2P_Connectors WHERE ID = ?''', (int(value),))
+        connector = gamesDB_curs.fetchone()
+        gamesDB_curs.close()
+        gamesDB_conn.close()
+        path = find_connector_image(connector['Type'], connector['Name']) if connector else None
+        if path is None:
+            await interaction.response.send_message("No image for this connector yet.", ephemeral=True)
+            return
+        await interaction.response.send_message(content=f"**{connector['Name']}**", file=discord.File(path), ephemeral=True)
+
+class PokemonPicker(PagedPicker):
+    def __init__(self, connection, target_ID, target_name, steps, stepCount, path_id, from_id):
+        self.target_id = target_ID
+        self.target_name = target_name
+        self.steps = steps
+        self.stepCount = stepCount
+        self.path_id = path_id
+        self.from_id = from_id
+        self.connector_id = connection
+        gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+        gamesDB_conn.row_factory = sqlite3.Row
+        gamesDB_curs = gamesDB_conn.cursor()
+        connectors = get_pokemon_for_connectors(gamesDB_curs, connection)
+        gamesDB_curs.close()
+        gamesDB_conn.close()
+        super().__init__([(p['Name'], str(p['PokeID'])) for p in connectors])
+
+    async def on_go(self, interaction, value, label):
+        selected_id = int(value)
+        gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+        gamesDB_conn.row_factory = sqlite3.Row
+        gamesDB_curs = gamesDB_conn.cursor()
+        gamesDB_curs.execute('''SELECT * FROM P2P_Pokemon WHERE PokeID = ?''', (selected_id,))
+        pokemon = gamesDB_curs.fetchone()
+        gamesDB_curs.execute('''INSERT INTO P2P_StepTracker ("GameID", "StepNumber", "FromID", "ConnectorID", "ToID")
+                        VALUES (?, ?, ?, ?, ?)''',
+                        (self.path_id, self.stepCount + 1, self.from_id, self.connector_id, pokemon['PokeID']))
+        gamesDB_conn.commit()
+        gamesDB_curs.execute('''SELECT CurrentDexMode FROM P2P_Globals WHERE ID = 1''')
+        current_dex_mode = gamesDB_curs.fetchone()
+        gamesDB_curs.execute('''SELECT Difficulty FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
+        current_difficulty = gamesDB_curs.fetchone()
+        currentDifficulty = current_difficulty['Difficulty']
+        gamesDB_curs.execute('''SELECT LifelinesAvaliable FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
+        lifelines_available = gamesDB_curs.fetchone()
+        lifelines_available = json.loads(lifelines_available['LifelinesAvaliable'])
+        #if the list is not empty
+        lifelines_list = []
+        if lifelines_available:
+            for lifeline in lifelines_available:
+                gamesDB_curs.execute('''SELECT Name FROM P2P_ConnectorInfo WHERE ID = ?''', (lifeline,))
+                lifeline_name = gamesDB_curs.fetchone()
+                if lifeline_name:
+                    lifelines_list.append(lifeline_name['Name'])
+        lifeline_text = ", ".join(lifelines_list) if lifelines_list else "None"
+        # if currentDifficulty == 0:
+        #     currentDifficulty = 1
+        if currentDifficulty > 0:
+            difficultyInsert = f"D{currentDifficulty}DexEntries"
+            gamesDB_curs.execute(f'''SELECT {difficultyInsert} FROM P2P_DexSettings WHERE Mode = ?''', (current_dex_mode['CurrentDexMode'],))
+            max_dex_entries = gamesDB_curs.fetchone()
+            maxStepsForDex = max_dex_entries[difficultyInsert]
+            if self.stepCount+1 < maxStepsForDex:
+                #we can insert into the dex entries table
+                gamesDB_curs.execute('''INSERT INTO P2P_DexEntries ("GuildID", "UserID", "PathID", "PCSwitch", "EntityID")
+                                        VALUES (?, ?, ?, ?, ?)''', (interaction.guild.id, interaction.user.id, self.path_id, "Pokemon", int(value)))
+                gamesDB_conn.commit()
+        gamesDB_curs.close()
+        gamesDB_conn.close()
+        if pokemon['PokeID'] == self.target_id:
+            gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+            gamesDB_curs = gamesDB_conn.cursor()
+            gamesDB_curs.execute('''UPDATE P2P_PathTracker SET StepCount = ?, FinishedAt = CURRENT_TIMESTAMP WHERE  ID = ?''', (self.stepCount+1, self.path_id))
+            gamesDB_conn.commit()
+            gamesDB_curs.execute('''SELECT Difficulty FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
+            diffLine = gamesDB_curs.fetchone()
+            self.difficulty = diffLine[0]
+            gamesDB_curs.execute('''UPDATE P2P_DexEntries SET PathComplete = 1 WHERE PathID = ?''', (self.path_id,))
+            gamesDB_conn.commit()
+            gamesDB_curs.close()
+            gamesDB_conn.close()
+            view = discord.ui.View(timeout=None)
+            if self.difficulty != 0 or self.difficulty == 0:#fix this. just for testing to use practice for buttons
+                view.add_item(ShareScoreButton(label="Share Score", score=self.stepCount+1, Difficulty=self.difficulty))
+                view.add_item(ShowShortestPathButton(label="Show Shortest Path", path_id=self.path_id))
+            stepsLabel = format_steps(self.steps + [pokemon['Name']])
+            embed = discord.Embed(
+                title="Poke2Poke Game",
+                description=f"Congratulations! You have reached your goal Pokémon: {pokemon['Name']} in {self.stepCount+1} steps\nv- Steps -v \n{stepsLabel}",
+                color=discord.Color.green()
+            )
+            #embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
+            #await interaction.response.edit_message(embed=embed, view=view)
+            await interaction.response.edit_message(embed=embed, view=view, attachments=[])
+            return
+        view = ConnectionPicker(connection=pokemon['PokeID'], target_ID=self.target_id, target_name=self.target_name, steps=self.steps + [pokemon['Name']], stepCount=self.stepCount+1, path_id=self.path_id)
+        stepsLabel = format_steps(self.steps + [pokemon['Name']])
+        embed = discord.Embed(
+            title="Poke2Poke Game",
+            description=f"Selected Pokémon: {pokemon['Name']}\nGoal -> {self.target_name}\nSteps -> {stepsLabel}",
+            color=discord.Color.green()
+        )
+        embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
+        await interaction.response.edit_message(embed=embed, view=view, attachments=[])
+
+class ShareScoreButton(discord.ui.Button):
+    def __init__(self, label, score, Difficulty):
+        super().__init__(label=label)
+        self.score = score
+        #if difficulty 1: easy, 2: medium, 3: hard
+        self.Difficulty = "easy" if Difficulty == 1 else "medium" if Difficulty == 2 else "hard" if Difficulty == 3 else "practice"
+
+    async def callback(self, interaction: discord.Interaction):
+        gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+        gamesDB_conn.row_factory = sqlite3.Row
+        gamesDB_curs = gamesDB_conn.cursor()
+        gamesDB_curs.execute('''SELECT FlagShameChannel, ShameChannel FROM ServerSettings WHERE GuildID = ?''', (interaction.guild.id,))
+        server_settings = gamesDB_curs.fetchone()
+        gamesDB_conn.close()
+        print(f"{server_settings['FlagShameChannel']} - {server_settings['ShameChannel']}")
+        if server_settings['FlagShameChannel'] == 1:
+            shame_channel_id = server_settings['ShameChannel']
+            #check if its a thread, if so, get thread instead
+
+            shame_channel = interaction.guild.get_channel_or_thread(shame_channel_id)
+            if shame_channel:
+                #make it an embed
+                embed = discord.Embed(
+                    title="Poke2Poke Score",
+                    description=f"{interaction.user.mention} finished in {self.score} steps on {self.Difficulty} difficulty!",
+                    color=discord.Color.blue()
+                )
+                await shame_channel.send(embed=embed)
+                await interaction.response.send_message("Score shared!", ephemeral=True)
+        else:
+            await interaction.response.send_message("no shame channel set up.", ephemeral=True)
+
+class ShowShortestPathButton(discord.ui.Button):
+    def __init__(self, label, path_id):
+        super().__init__(label=label)
+        self.path_id = path_id
+
+    async def callback(self, interaction: discord.Interaction):
+        gamesDB_conn = sqlite3.connect("games.db", timeout=10)
+        gamesDB_conn.row_factory = sqlite3.Row
+        gamesDB_curs = gamesDB_conn.cursor()
+        gamesDB_curs.execute('''SELECT StartID, TargetID FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
+        boundsIDs = gamesDB_curs.fetchone()
+        names = dict((row[0], row[1]) for row in gamesDB_curs.execute('SELECT "PokeID", "Name" FROM P2P_Pokemon'))
+        p2c, members = load_graph()
+        tiers = load_tiers()
+        lifeline_names = {cid: name for name, (cid, tier) in tiers.items() if tier == 1}
+        row = make_daily_row(3, tiers, start=boundsIDs['StartID'], target=boundsIDs['TargetID'])
+        rules = Rules(row, tiers)
+        analysis = analyze(boundsIDs['StartID'], boundsIDs['TargetID'], p2c, members, rules, max_steps=5)
+        gamesDB_conn.close()
+        embed = discord.Embed(
+            title="Game Info",
+            description=describe(analysis, names, rules),
+            color=discord.Color.green()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+        #await interaction.response.send_message(f"Par Steps: {analysis['shortest_route']}", ephemeral=True)
+
+
+def format_steps(steps):
+    if len(steps) < 3:
+        return ' -> '.join(steps)
+    lines = [' -> '.join(steps[i:i+3]) for i in range(0, len(steps) - 2, 2)]
+    if len(steps) % 2 == 0:  # list ends on a connector with no Pokémon picked yet
+        lines.append(' -> '.join(steps[-2:]))
+    return '\n'.join(lines)
+
+def get_connector_options(cursor, pokemon_id, pathID):
+    cursor.execute('SELECT "ID", "Abbreviation", "SortOrder" FROM P2P_Games')
+    games_by_id = {r['ID']: (r['Abbreviation'], r['SortOrder']) for r in cursor.fetchall()}
+    cursor.execute('''SELECT LifelinesAvaliable, LifelineUsesLeft, Difficulty FROM P2P_PathTracker WHERE ID = ?''', (pathID,))
+    lifelines = cursor.fetchone()
+    cursor.execute('''SELECT ID, Name, Tier FROM P2P_ConnectorInfo''')
+    connector_info = {r['ID']: (r['Name'], r['Tier']) for r in cursor.fetchall()}
+    lifeline_types = {name.lower() for name, tier in connector_info.values() if tier == 1}
+
+    # core connectors (tier 0) are always allowed
+    allowed_types = {name.lower() for name, tier in connector_info.values() if tier == 0}
+
+    # lifeline types are allowed only if today's game offers them AND uses remain
+    uses_left = lifelines['LifelineUsesLeft']
+    if lifelines['Difficulty'] == 0:
+        # practice: every lifeline type, always
+        allowed_types |= {name.lower() for name, tier in connector_info.values() if tier == 1}
+    elif uses_left != 0:                              # -1 = unlimited, so only exactly 0 means none left
+        available_ids = json.loads(lifelines['LifelinesAvaliable'] or '[]')
+        allowed_types |= {connector_info[i][0].lower() for i in available_ids if i in connector_info}
+
+    placeholders = ",".join("?" * len(allowed_types))
+    # cursor.execute(f'''SELECT c.ID, c.Type, c.Name, c.Variant
+    #                    FROM P2P_Connectors c
+    #                    WHERE lower(c.Type) IN ({placeholders})
+    #                      AND EXISTS (SELECT 1 FROM json_each(c.ConnectionList) j
+    #                                  WHERE j.value = ?)
+    #                    ORDER BY c.ID''', (*allowed_types, pokemon_id))
+
+    # cursor.execute(f'''SELECT c.ID, c.Type, c.Name, c.Variant
+    #                FROM P2P_Connectors c
+    #                JOIN P2P_ConnectorInfo ci ON lower(ci.Name) = lower(c.Type)
+    #                WHERE lower(c.Type) IN ({placeholders})
+    #                  AND EXISTS (SELECT 1 FROM json_each(c.ConnectionList) j
+    #                              WHERE j.value = ?)
+    #                ORDER BY ci.SortOrder, json_extract(c.Variant, '$[0]'), c.Name, c.ID''', (*allowed_types, pokemon_id))
+
+    cursor.execute(f'''SELECT c.ID, c.Type, c.Name, c.Variant
+                   FROM P2P_Connectors c
+                   JOIN P2P_ConnectorInfo ci ON lower(ci.Name) = lower(c.Type)
+                   WHERE lower(c.Type) IN ({placeholders})
+                     AND c.Visibility = 1
+                     AND EXISTS (SELECT 1 FROM json_each(c.ConnectionList) j
+                                 WHERE j.value = ?)
+                   ORDER BY ci.SortOrder,
+                            (SELECT MIN(g.SortOrder) FROM json_each(c.Variant) v
+                             JOIN P2P_Games g ON g.ID = v.value),
+                            c.Name, c.ID''', (*allowed_types, pokemon_id))
+
+    groups = {}
+    for row in cursor.fetchall():
+        g = groups.setdefault((row['Type'], row['Name']), {'ids': [], 'games': set()})
+        g['ids'].append(row['ID'])
+        g['games'].update(json.loads(row['Variant']))
+
+    options = []
+    for (ctype, name), g in groups.items():
+        known = [i for i in g['games'] if i in games_by_id]       # skip any ID missing from P2P_Games
+        games = [games_by_id[i][0] for i in sorted(known, key=lambda i: games_by_id[i][1])]
+        if ctype == "trainer":
+            label = f"{ctype} {name}" + (f" ({', '.join(games)})" if games else "")
+        elif ctype == "type":
+            label = f"{name} {ctype}"
+        elif ctype == "evolution family" or ctype == "baby":
+            label = f"{ctype}"
+        else:
+            label = f"{name} {ctype}" + (f" ({', '.join(games)})" if games else "")
+        #options.append((label[:100], str(g['ids'][0])))
+        options.append((label[:100], str(g['ids'][0]), "🛟" if ctype.lower() in lifeline_types else None))
+    return options
+
+
+def get_pokemon_for_connectors(cursor, connector_id):
+    cursor.execute('''SELECT DISTINCT p.PokeID, p.Name
+                      FROM P2P_Connectors sel
+                      JOIN P2P_Connectors c ON c.Type = sel.Type AND c.Name = sel.Name
+                      JOIN json_each(c.ConnectionList) j
+                      JOIN P2P_Pokemon p ON p.PokeID = j.value
+                      WHERE sel.ID = ?
+                      AND c.Visibility = 1
+                      ORDER BY p.PokeID''', (int(connector_id),))
+    return cursor.fetchall()
+
+class P2PCreateDaily(commands.Cog):
+    def __init__(self, client: commands.Bot):
+        self.client = client
+    @app_commands.command(name="p2p_create_daily", description="Create a daily P2P challenge")
+    async def p2p_create_daily(self, interaction: discord.Interaction):
+        p2c, members = load_graph()
+        tiers = load_tiers()
+        lifeline_names = {cid: name for name, (cid, tier) in tiers.items() if tier == 1}
+        #db = sqlite3.connect("games.db")
+        gamesDB_conn = sqlite3.connect("games.db")
+        gamesDB_curs = gamesDB_conn.cursor()
+
+        names = dict((row[0], row[1]) for row in gamesDB_curs.execute('SELECT "PokeID", "Name" FROM P2P_Pokemon'))
+        #gamesDB_conn.close()
+    
+        #a, b = random.sample(list(p2c), 2)
+        #print(f"{names[a]} -> {names[b]}\n")
+        for difficulty in range(4):
+            if difficulty == 0:
+                continue
+            escape=0
+            while escape == 0:
+                a, b = random.sample(list(p2c), 2)
+                #print(f"{names[a]} -> {names[b]}")
+                row = make_daily_row(difficulty, tiers, start=a, target=b)
+                rules = Rules(row, tiers)
+                avail = [lifeline_names[i] for i in json.loads(row["Lifelines"])]
+                uses = "unlimited" if rules.infinite else rules.budget
+                #check if shortest_steps is none
+                analysis = analyze(a, b, p2c, members, rules, max_steps=5)
+                if difficulty == 0:
+                    if analysis["shortest_steps"] is not None:
+                        escape = 1
+                elif difficulty == 1:
+                    if analysis["shortest_steps"] is not None and analysis["shortest_steps"] < 3:
+                        escape = 1
+                elif difficulty == 2:
+                    if analysis["shortest_steps"] is not None:
+                        escape = 1
+                elif difficulty == 3:
+                    if analysis["shortest_steps"] is not None:
+                        escape = 1
+                if escape == 1:
+                    print(f"{names[a]} -> {names[b]}")
+                    print(f"Difficulty {difficulty}: lifelines {avail}, uses: {uses}, shortest_steps: {analysis['shortest_steps']}")
+                    print(describe(analysis, names, rules))
+                    print()
+                    #insert into database
+                    gamesDB_curs.execute('''INSERT INTO P2P_DailyMasterList ("Difficulty", "Lifelines", "LifelineUses", "StartID", "TargetID", "ShortestSteps", "ShortestRoute", "ShortestRouteStepCounts") 
+                                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)''', (difficulty, json.dumps([cid for cid, name in lifeline_names.items() if name in avail]), uses, a, b, analysis["shortest_steps"], json.dumps(analysis["shortest_route"]), json.dumps(analysis["routes_by_steps"])))
+                    gamesDB_conn.commit()
+        gamesDB_conn.close()    
+        await interaction.response.send_message("Daily P2P challenge created!")
+
+class P2PDex(commands.Cog):
+    def __init__(self, client: commands.Bot):
+        self.client = client
+
+    @app_commands.command(name="p2p-dex")
+    async def p2p_dex(self, interaction: discord.Interaction):
+        games_conn=sqlite3.connect("games.db",timeout=10)
+        games_conn.row_factory = sqlite3.Row
+        games_curs = games_conn.cursor()
+        games_curs.execute('''INSERT INTO CommandLog (GuildID, UserID, CommandName) VALUES (?, ?, ?)''', (interaction.guild.id, interaction.user.id, "p2p-dex"))
+        games_curs.execute('''SELECT * FROM P2P_DexStatsView WHERE GuildID = ? AND UserID = ?''', (interaction.guild.id, interaction.user.id))
+        stats = games_curs.fetchone()
+        embed = discord.Embed(title="P2P Dex Stats", color=discord.Color.blue())
+        embed.add_field(name="Pokedex", value=f"All time:\t\t{stats['PokemonCount']}\npast week:\t\t{stats['PokemonWeek']}\npast 30 days:\t{stats['PokemonMonth']}", inline=False)
+        embed.add_field(name="ConnectorDex", value=f"All time:\t\t{stats['ConnectorCount']}\npast week:\t\t{stats['ConnectorsWeek']}\npast 30 days:\t{stats['ConnectorsMonth']}", inline=False)
+        games_conn.commit()
+        games_conn.close()
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+HELP_DEFAULT_CATEGORY = "Game Info"          # match your table's spelling; matching ignores capitalization
+
+def build_help_message(category=None):
+    """Returns (embed, view) for one help category, with a button for every category."""
+    conn = sqlite3.connect("games.db", timeout=10)
+    conn.row_factory = sqlite3.Row
+    curs = conn.cursor()
+    curs.execute('SELECT Category, Content FROM P2P_HelpInfo ORDER BY rowid')   # insertion order
+    rows = curs.fetchall()
+    curs.close()
+    conn.close()
+    if not rows:
+        return discord.Embed(title="Poke2Poke Help", description="No help available yet."), discord.ui.View()
+    pages = {r['Category']: r['Content'] for r in rows}
+    if category not in pages:
+        category = next((c for c in pages if c.lower() == HELP_DEFAULT_CATEGORY.lower()), rows[0]['Category'])
+    embed = discord.Embed(title=f"Poke2Poke Help: {category}", description=pages[category].replace("\\n", "\n")[:4096], color=discord.Color.green())
+    view = discord.ui.View(timeout=300)
+    for cat in list(pages)[:25]:
+        view.add_item(HelpCategoryButton(cat, selected=(cat == category)))
+    return embed, view
+
+
+class HelpButton(discord.ui.Button):
+    """The button on the main /poke2poke message."""
+    def __init__(self):
+        super().__init__(label="Help & Information", style=discord.ButtonStyle.secondary, emoji="❓")
+
+    async def callback(self, interaction: discord.Interaction):
+        embed, view = build_help_message()
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+
+
+class HelpCategoryButton(discord.ui.Button):
+    """One per category. The current category's button is highlighted and disabled."""
+    def __init__(self, category, selected=False):
+        super().__init__(label=category[:80],
+                         style=discord.ButtonStyle.primary if selected else discord.ButtonStyle.secondary,
+                         disabled=selected)
+        self.category = category
+
+    async def callback(self, interaction: discord.Interaction):
+        embed, view = build_help_message(self.category)
+        await interaction.response.edit_message(embed=embed, view=view)
+
 async def setup(client: commands.Bot):
     await client.add_cog(GradeReport(client))
     await client.add_cog(Leaderboard(client))
@@ -1060,3 +1905,6 @@ async def setup(client: commands.Bot):
     await client.add_cog(AuctionHouse(client))
     await client.add_cog(RankedLobby(client))
     await client.add_cog(DDTest(client))
+    await client.add_cog(Poke2Poke(client))
+    await client.add_cog(P2PCreateDaily(client))
+    await client.add_cog(P2PDex(client))

@@ -375,6 +375,167 @@ CREATE TABLE if not exists DiscorDokuRawChannels (
 	PRIMARY KEY("ChannelID","Type","ID")
 );
 
+CREATE TABLE IF NOT EXISTS P2P_Pokemon (
+    "ID"          INTEGER PRIMARY KEY,
+	"PokeID"	INTEGER,
+    "DexNumber"  INTEGER NOT NULL,
+    "Name"        TEXT    NOT NULL,        -- NULL = base form
+	"Type1" TEXT NOT NULL,
+	"Type2" TEXT,
+	"ImageCount" INTEGER NOT NULL DEFAULT -1, --negative is unfinished for now. 
+    UNIQUE (Name)
+);
+
+CREATE TABLE IF NOT EXISTS P2P_Connectors (
+    "ID"      INTEGER PRIMARY KEY,
+    "Type"    TEXT NOT NULL CHECK (type IN (
+                'trainer', 'route', 'type', 'baby',
+                'evolution family', 'regional variant', 'generation', 'regional dex region', 'mega evolution', 'first partner', 'paradox variant', 'gigantamax')),
+	"Name"    TEXT NOT NULL,                  -- sub type of connection. like type = trainer, name = cynthia
+	"Variant" TEXT NOT NULL DEFAULT '', --a JSON LIST subtype of name, uses abbreviations from the games table. name = cynthia, Variant = B,W for her team in black and white if they are the same team across both games. if a variant is shared across multiple games then all games would fill out the json list like B,W
+	"ConnectionList" TEXT, --JSON list of the ids of the pokemon that share this connection
+	"ImageCount"	INTEGER NOT NULL DEFAULT -1,
+	"Visibility"	INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (Name, Type, Variant)
+);
+
+CREATE TABLE IF NOT EXISTS P2P_Games (
+    "ID"            INTEGER PRIMARY KEY,
+	"Name"          TEXT NOT NULL,            -- 'Diamond / Pearl'
+    "Abbreviation"  TEXT NOT NULL UNIQUE,     -- 'DP', 'Pt', 'B2W2'
+    "Generation"    INTEGER NOT NULL,
+    "SortOrder"    INTEGER NOT NULL          -- keeps annotations in release order
+);
+
+CREATE TABLE IF NOT EXISTS P2P_PathTracker (
+    "ID"         INTEGER PRIMARY KEY,
+    "UserID"     INTEGER NOT NULL,
+	"GuildID"	 INTEGER NOT NULL,
+	"Difficulty" INTEGER NOT NULL,
+	"LifelinesAvaliable"	TEXT, --JSON list of IDs for which non core connections are avaliable
+	"LifelineUsesLeft"		INTEGER NOT NULL DEFAULT 0,
+    "StartID"    INTEGER NOT NULL REFERENCES P2P_Pokemon("ID"),
+    "TargetID"   INTEGER NOT NULL REFERENCES P2P_Pokemon("ID"),
+    "StartedAt"  TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    "FinishedAt" TEXT,                 -- NULL = abandoned or in progress
+    "StepCount"  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS P2P_ConnectorInfo (
+	"ID"		INTEGER PRIMARY KEY,
+	"Name"		TEXT NOT NULL,
+	"Tier"		INTEGER NOT NULL --0=core, 1=lifeline, 2=bonus
+);
+	
+CREATE TABLE IF NOT EXISTS P2P_DailyMasterList (
+	"ID"		INTEGER PRIMARY KEY,
+	"Date"		TEXT NOT NULL DEFAULT (date('now', 'localtime')),
+	"Difficulty" INTEGER NOT NULL DEFAULT 0,
+	"Lifelines"	TEXT, --json list of ids of the lifelines that are avaliable to the player
+	"LifelineUses"	INTEGER NOT NULL DEFAULT -1, --number of total lifeline uses. -1 is infinite
+	"StartID"	INTEGER,
+	"TargetID"	INTEGER,
+	"ShortestSteps"	INTEGER,
+	"ShortestRoute"	TEXT,
+	"ShortestRouteStepCounts"	TEXT,
+	"GameStatus"	TEXT NOT NULL DEFAULT "Open"
+);
+
+CREATE TABLE IF NOT EXISTS P2P_StepTracker (
+    "ID"          INTEGER PRIMARY KEY,
+    "GameID"      INTEGER NOT NULL REFERENCES P2P_PathTracker("ID"),
+    "StepNumber"  INTEGER NOT NULL,
+    "FromID"      INTEGER NOT NULL REFERENCES P2P_Pokemon("ID"),
+    "ConnectorID" INTEGER NOT NULL REFERENCES P2P_Connectors("ID"),
+    "ToID"        INTEGER NOT NULL REFERENCES P2P_Pokemon("ID"),
+    UNIQUE ("GameID", "StepNumber")
+);
+
+CREATE TABLE IF NOT EXISTS P2P_DailyLeaderboards (
+	"ID"			INTEGER PRIMARY KEY,
+	"GuildID"		INTEGER NOT NULL,
+	"UserID"		INTEGER NOT NULL,
+	"Date"			TEXT NOT NULL DEFAULT (date('now', 'localtime')),
+	"Difficulty"	INTEGER NOT NULL,
+	"TotalScore"	INTEGER NOT NULL,
+	"ParScore"		INTEGER NOT NULL,
+	"UniquenessScore"	INTEGER NOT NULL,
+	"Rank"			INTEGER NOT NULL
+);
+	
+CREATE TABLE IF NOT EXISTS P2P_DexEntries (
+	"ID"		INTEGER PRIMARY KEY,
+	"GuildID"	INTEGER NOT NULL,
+	"UserID"	INTEGER NOT NULL,
+	"PathID"	INTEGER NOT NULL,
+	"PCSwitch"	TEXT NOT NULL, --text either Poke or Connector
+	"EntityID"	INTEGER NOT NULL,
+	"Timestamp"	TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+	"IsShiny"	INTEGER NOT NULL DEFAULT 0,
+	"ShinyIndex"	INTEGER NOT NULL DEFAULT -1, --the index of the image for the specific shiny
+	"PathComplete"	INTEGER NOT NULL DEFAULT 0
+);
+	
+CREATE TABLE IF NOT EXISTS P2P_DexSettings (
+	"ID"		INTEGER PRIMARY KEY,
+	"Mode"		TEXT NOT NULL, --normal, event, christmas, etc
+	"D1DexEntries"	INTEGER NOT NULL,
+	"D2DexEntries"	INTEGER NOT NULL,
+	"D3DexEntries"	INTEGER NOT NULL,
+	"D4DexEntries"	INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS P2P_Globals (
+	"ID"	INTEGER PRIMARY KEY,
+	"CurrentDexMode"	TEXT NOT NULL
+);
+	
+CREATE TABLE IF NOT EXISTS P2P_HelpInfo (
+	"ID"		INTEGER PRIMARY KEY,
+	"Category"	TEXT,
+	"Content"	TEXT
+);
+	
+	
+	
+
+CREATE INDEX IF NOT EXISTS idx_steps_edge ON P2P_StepTracker("FromID", "ConnectorID", "ToID");
+
+
+CREATE VIEW IF NOT EXISTS "P2P_DexStatsView" AS SELECT 
+	d.GuildID,
+	d.UserID,
+
+    COUNT(DISTINCT CASE WHEN LOWER(d.PCSwitch) = 'pokemon' THEN p.Name END) AS PokemonCount,
+    COUNT(DISTINCT CASE WHEN LOWER(d.PCSwitch) = 'connectors' THEN c.Name END) AS ConnectorCount,
+
+
+    COUNT(DISTINCT CASE WHEN LOWER(d.PCSwitch) = 'pokemon' 
+        AND date(d.Timestamp) = date('now', 'localtime') THEN p.Name END) AS PokemonToday,
+    COUNT(DISTINCT CASE WHEN LOWER(d.PCSwitch) = 'connectors' 
+        AND date(d.Timestamp) = date('now', 'localtime') THEN c.Name END) AS ConnectorsToday,
+
+
+    COUNT(DISTINCT CASE WHEN LOWER(d.PCSwitch) = 'pokemon' 
+        AND d.Timestamp >= datetime('now', 'localtime', '-7 days') THEN p.Name END) AS PokemonWeek,
+    COUNT(DISTINCT CASE WHEN LOWER(d.PCSwitch) = 'connectors' 
+        AND d.Timestamp >= datetime('now', 'localtime', '-7 days') THEN c.Name END) AS ConnectorsWeek,
+
+
+    COUNT(DISTINCT CASE WHEN LOWER(d.PCSwitch) = 'pokemon' 
+        AND d.Timestamp >= datetime('now', 'localtime', '-30 days') THEN p.Name END) AS PokemonMonth,
+    COUNT(DISTINCT CASE WHEN LOWER(d.PCSwitch) = 'connectors' 
+        AND d.Timestamp >= datetime('now', 'localtime', '-30 days') THEN c.Name END) AS ConnectorsMonth
+
+FROM P2P_DexEntries d
+LEFT JOIN P2P_Pokemon p 
+    ON LOWER(d.PCSwitch) = 'pokemon' AND d.EntityID = p.ID
+LEFT JOIN P2P_Connectors c 
+    ON LOWER(d.PCSwitch) = 'connectors' AND d.EntityID = c.ID
+WHERE d.PathComplete = 1 
+GROUP BY d.GuildID, d.UserID
+
+
 CREATE VIEW if not exists GamblingUnlockMetricsView AS
 SELECT
     GuildID,

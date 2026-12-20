@@ -23,3 +23,9 @@ __pycache__/
 *.db-shm
 *.db-wal
 sql/featrue_9.5.sql
+/p2p_raw
+/p2p_images
+sql/151.sql
+sql/151Vars.sql
+sql/p2pgames.sql
+sql/p2pmore.sql
