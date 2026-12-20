@@ -503,7 +503,7 @@ CREATE TABLE IF NOT EXISTS P2P_HelpInfo (
 CREATE INDEX IF NOT EXISTS idx_steps_edge ON P2P_StepTracker("FromID", "ConnectorID", "ToID");
 
 
-CREATE VIEW IF NOT EXISTS "P2P_DexStatsView" AS SELECT 
+CREATE VIEW IF NOT EXISTS P2P_DexStatsView AS SELECT 
 	d.GuildID,
 	d.UserID,
 
