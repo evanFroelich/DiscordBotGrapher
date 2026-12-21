@@ -1275,9 +1275,10 @@ class StartP2PButton(discord.ui.Button):
         gamesdb_conn.commit()
         #then get the ID of the row we just inserted
         path_id = gamesdb_curs.lastrowid
-        gamesdb_curs.execute('''SELECT LifelinesAvaliable FROM P2P_PathTracker WHERE ID = ?''', (path_id,))
+        gamesdb_curs.execute('''SELECT LifelinesAvaliable, LifelineUsesLeft FROM P2P_PathTracker WHERE ID = ?''', (path_id,))
         lifelines_available = gamesdb_curs.fetchone()
         lifelines_available = json.loads(lifelines_available['LifelinesAvaliable'])
+        lifeline_uses_left = lifelines_available['LifelineUsesLeft']
         lifelines_list = []
         if lifelines_available:
             for lifeline in lifelines_available:
@@ -1298,6 +1299,7 @@ class StartP2PButton(discord.ui.Button):
             description=f"{pokemon_names[0]['Name']} <--> {pokemon_names[1]['Name']}\nPar Steps: {parSteps}",
             color=discord.Color.green()
         )
+        #if lifeline_uses_left is not None and lifeline_uses_left > 0:
         embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
         await interaction.response.edit_message(embed=embed, view=view)
         logging.info(f"Poke2Poke command used by {interaction.user.id} in guild {interaction.guild.id} has completed.")
@@ -1376,8 +1378,9 @@ class FirstPoke(discord.ui.Button):
         current_difficulty = gamesDB_curs.fetchone()
         currentDifficulty = current_difficulty['Difficulty']
         #get lifelines
-        gamesDB_curs.execute('''SELECT LifelinesAvaliable FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
+        gamesDB_curs.execute('''SELECT LifelinesAvaliable, LifelineUsesLeft FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
         lifelines_available = gamesDB_curs.fetchone()
+        lifeline_uses_left = lifelines_available['LifelineUsesLeft']
         lifelines_available = json.loads(lifelines_available['LifelinesAvaliable'])
         #if the list is not empty
         lifelines_list = []
@@ -1411,7 +1414,8 @@ class FirstPoke(discord.ui.Button):
             description=f"{self.pokemon_id}: {self.poke_name} -> {self.target_id}: {self.target_name}",
             color=discord.Color.green()
         )
-        embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
+        if (lifeline_uses_left is not None and lifeline_uses_left > 0) or currentDifficulty == 0:
+            embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
         await interaction.response.edit_message(embed=embed, view=view)
 
 IMAGE_ROOT = os.path.join("p2p_images", "connectors")
@@ -1466,6 +1470,7 @@ class ConnectionPicker(PagedPicker):
         gamesDB_curs.execute('''SELECT LifelinesAvaliable, LifelineUsesLeft FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
         lifelines = gamesDB_curs.fetchone()
         lifelineList = json.loads(lifelines['LifelinesAvaliable'] or '[]')
+        lifeline_uses_left = lifelines['LifelineUsesLeft']
         lifelines_list = []
         if lifelineList:
             for lifeline in lifelineList:
@@ -1505,7 +1510,8 @@ class ConnectionPicker(PagedPicker):
             description=f"Selected connector: {label}\nGoal -> {self.target_name}\nSteps -> {format_steps(steps)}",
             color=discord.Color.green()
         )
-        embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
+        if (lifeline_uses_left is not None and lifeline_uses_left > 0) or currentDifficulty == 0:
+            embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
         #await interaction.response.edit_message(embed=embed, view=view)
         image_path = find_connector_image(connector_type_name['Type'], connector_type_name['Name'])
         if image_path:
@@ -1564,8 +1570,9 @@ class PokemonPicker(PagedPicker):
         gamesDB_curs.execute('''SELECT Difficulty FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
         current_difficulty = gamesDB_curs.fetchone()
         currentDifficulty = current_difficulty['Difficulty']
-        gamesDB_curs.execute('''SELECT LifelinesAvaliable FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
+        gamesDB_curs.execute('''SELECT LifelinesAvaliable, LifelineUsesLeft FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
         lifelines_available = gamesDB_curs.fetchone()
+        lifeline_uses_left = lifelines_available['LifelineUsesLeft']
         lifelines_available = json.loads(lifelines_available['LifelinesAvaliable'])
         #if the list is not empty
         lifelines_list = []
@@ -1623,7 +1630,9 @@ class PokemonPicker(PagedPicker):
             description=f"Selected Pokémon: {pokemon['Name']}\nGoal -> {self.target_name}\nSteps -> {stepsLabel}",
             color=discord.Color.green()
         )
-        embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
+        if (lifeline_uses_left is not None and lifeline_uses_left > 0) or currentDifficulty == 0:
+            embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
+        #embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
         await interaction.response.edit_message(embed=embed, view=view, attachments=[])
 
 class ShareScoreButton(discord.ui.Button):
@@ -1831,16 +1840,16 @@ class P2PCreateDaily(commands.Cog):
         gamesDB_conn.close()    
         await interaction.response.send_message("Daily P2P challenge created!")
 
-class P2PDex(commands.Cog):
+class Poke2PokeDex(commands.Cog):
     def __init__(self, client: commands.Bot):
         self.client = client
 
-    @app_commands.command(name="p2p-dex")
+    @app_commands.command(name="poke2poke-dex")
     async def p2p_dex(self, interaction: discord.Interaction):
         games_conn=sqlite3.connect("games.db",timeout=10)
         games_conn.row_factory = sqlite3.Row
         games_curs = games_conn.cursor()
-        games_curs.execute('''INSERT INTO CommandLog (GuildID, UserID, CommandName) VALUES (?, ?, ?)''', (interaction.guild.id, interaction.user.id, "p2p-dex"))
+        games_curs.execute('''INSERT INTO CommandLog (GuildID, UserID, CommandName) VALUES (?, ?, ?)''', (interaction.guild.id, interaction.user.id, "poke2poke-dex"))
         games_curs.execute('''SELECT * FROM P2P_DexStatsView WHERE GuildID = ? AND UserID = ?''', (interaction.guild.id, interaction.user.id))
         stats = games_curs.fetchone()
         embed = discord.Embed(title="P2P Dex Stats", color=discord.Color.blue())
