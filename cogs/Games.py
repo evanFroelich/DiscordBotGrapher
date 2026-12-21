@@ -1917,4 +1917,4 @@ async def setup(client: commands.Bot):
     await client.add_cog(DDTest(client))
     await client.add_cog(Poke2Poke(client))
     await client.add_cog(P2PCreateDaily(client))
-    await client.add_cog(P2PDex(client))
+    await client.add_cog(Poke2PokeDex(client))
