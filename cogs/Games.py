@@ -1277,8 +1277,9 @@ class StartP2PButton(discord.ui.Button):
         path_id = gamesdb_curs.lastrowid
         gamesdb_curs.execute('''SELECT LifelinesAvaliable, LifelineUsesLeft FROM P2P_PathTracker WHERE ID = ?''', (path_id,))
         lifelines_available = gamesdb_curs.fetchone()
-        lifelines_available = json.loads(lifelines_available['LifelinesAvaliable'])
         lifeline_uses_left = lifelines_available['LifelineUsesLeft']
+        lifelines_available = json.loads(lifelines_available['LifelinesAvaliable'])
+        
         lifelines_list = []
         if lifelines_available:
             for lifeline in lifelines_available:
