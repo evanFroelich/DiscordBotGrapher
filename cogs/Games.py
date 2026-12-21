@@ -1141,6 +1141,7 @@ class Poke2Poke(commands.Cog):
         gamesDB_conn.row_factory = sqlite3.Row
         gamesDB_curs = gamesDB_conn.cursor()
         gamesDB_curs.execute('''INSERT INTO CommandLog (GuildID, UserID, CommandName) VALUES (?, ?, ?)''', (interaction.guild.id, interaction.user.id, "poke2poke"))
+        gamesDB_conn.commit()
         today = datetime.today().date()
         print(f"Checking existing matches for user {interaction.user.id} in guild {interaction.guild.id} on {today}")
         gamesDB_curs.execute('''SELECT * FROM P2P_PathTracker WHERE UserID = ? AND DATE(StartedAt) = ?''', (interaction.user.id, today))
@@ -1592,7 +1593,7 @@ class PokemonPicker(PagedPicker):
         if pokemon['PokeID'] == self.target_id:
             gamesDB_conn = sqlite3.connect("games.db", timeout=10)
             gamesDB_curs = gamesDB_conn.cursor()
-            gamesDB_curs.execute('''UPDATE P2P_PathTracker SET StepCount = ?, FinishedAt = CURRENT_TIMESTAMP WHERE  ID = ?''', (self.stepCount+1, self.path_id))
+            gamesDB_curs.execute('''UPDATE P2P_PathTracker SET StepCount = ?, FinishedAt = datetime('now', 'localtime') WHERE  ID = ?''', (self.stepCount+1, self.path_id))
             gamesDB_conn.commit()
             gamesDB_curs.execute('''SELECT Difficulty FROM P2P_PathTracker WHERE ID = ?''', (self.path_id,))
             diffLine = gamesDB_curs.fetchone()
