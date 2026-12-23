@@ -81,9 +81,23 @@ async def daily_poke2poke_leaderboard():
             hardMatchResults=[]
             for masterRow in masterList:
                 stepsParNumber = masterRow['ShortestSteps']
-                games_curs.execute('''SELECT ID, UserID, Difficulty, StepCount, FinishedAt FROM P2P_PathTracker WHERE GuildID = ? AND date(StartedAt) = date('now', 'localtime') and Difficulty = ? order by StepCount desc''', (guildID["GuildID"], masterRow['Difficulty']))
-                matchResults = games_curs.fetchall()
-
+                #games_curs.execute('''SELECT ID, UserID, Difficulty, StepCount, FinishedAt FROM P2P_PathTracker WHERE GuildID = ? AND date(StartedAt) = date('now', 'localtime') and Difficulty = ? order by StepCount desc''', (guildID["GuildID"], masterRow['Difficulty']))
+                #matchResults = games_curs.fetchall()
+                games_curs.execute('''SELECT ID, UserID, Difficulty, StepCount, FinishedAt, GuildID
+                      FROM P2P_PathTracker
+                      WHERE date(StartedAt) = date('now', 'localtime') AND Difficulty = ?
+                      ORDER BY StepCount DESC''', (masterRow['Difficulty'],))
+                allResults = games_curs.fetchall()
+                guild = client.get_guild(int(guildID["GuildID"]))
+                matchResults, seen = [], set()
+                for r in allResults:
+                    uid = int(r['UserID'])
+                    if uid in seen:                      # one entry per player, even if they played in two servers
+                        continue
+                    if guild is None or guild.get_member(uid) is None:
+                        continue                         # not in this server, so skip
+                    seen.add(uid)
+                    matchResults.append(r)
                 # pass 1: which players took each step (finished games only)
                 step_players, game_steps, total_players = global_stats[masterRow['Difficulty']]
 

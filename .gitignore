@@ -29,3 +29,6 @@ sql/151.sql
 sql/151Vars.sql
 sql/p2pgames.sql
 sql/p2pmore.sql
+sql/p2pgenstats.sql
+sql/p2pStatsAchievements.sql
+sql/tempachieves.sql
