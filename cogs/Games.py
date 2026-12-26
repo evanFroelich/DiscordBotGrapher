@@ -1829,6 +1829,7 @@ class P2PCreateDaily(commands.Cog):
         gamesDB_curs = gamesDB_conn.cursor()
 
         names = dict((row[0], row[1]) for row in gamesDB_curs.execute('SELECT "PokeID", "Name" FROM P2P_Pokemon'))
+        
         #gamesDB_conn.close()
     
         #a, b = random.sample(list(p2c), 2)
@@ -1839,24 +1840,36 @@ class P2PCreateDaily(commands.Cog):
             escape=0
             while escape == 0:
                 a, b = random.sample(list(p2c), 2)
+                gamesDB_curs.execute('''SELECT
+                            COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM json_each(c.ConnectionList) j WHERE j.value = ?)
+                                                THEN c.Type || '|' || c.Name END) AS count_a,
+                            COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM json_each(c.ConnectionList) j WHERE j.value = ?)
+                                              THEN c.Type || '|' || c.Name END) AS count_b
+                            FROM P2P_Connectors c
+                            JOIN P2P_ConnectorInfo ci ON LOWER(ci.Name) = LOWER(c.Type)
+                            WHERE ci.Tier = 0''', (a, b))
+                firstOrderConnections = gamesDB_curs.fetchone()
                 #print(f"{names[a]} -> {names[b]}")
                 row = make_daily_row(difficulty, tiers, start=a, target=b)
+                baseClearRow = make_daily_row(3, tiers, start=a, target=b)
                 rules = Rules(row, tiers)
+                baseClearRules = Rules(baseClearRow, tiers)
                 avail = [lifeline_names[i] for i in json.loads(row["Lifelines"])]
                 uses = "unlimited" if rules.infinite else rules.budget
                 #check if shortest_steps is none
                 analysis = analyze(a, b, p2c, members, rules, max_steps=5)
-                if difficulty == 0:
+                baseClearAnalysis = analyze(a, b, p2c, members, baseClearRules, max_steps=5)
+                if difficulty == 0:#doesnt exist
                     if analysis["shortest_steps"] is not None:
                         escape = 1
                 elif difficulty == 1:
-                    if analysis["shortest_steps"] is not None and analysis["shortest_steps"] < 3:
+                    if baseClearAnalysis["shortest_steps"] is not None and baseClearAnalysis["shortest_steps"] < 3 and baseClearAnalysis["shortest_steps"] > 1 and analysis["shortest_steps"] > 1 and baseClearAnalysis["routes_by_steps"][2] >= 5 and int(firstOrderConnections[0]) >= 3 and int(firstOrderConnections[1]) >= 3:
                         escape = 1
                 elif difficulty == 2:
-                    if analysis["shortest_steps"] is not None:
+                    if baseClearAnalysis["shortest_steps"] is not None and baseClearAnalysis["shortest_steps"] < 5 and baseClearAnalysis["shortest_steps"] > 1 and analysis["shortest_steps"] > 1 and int(firstOrderConnections[0]) >= 3 and int(firstOrderConnections[1]) >= 3:
                         escape = 1
                 elif difficulty == 3:
-                    if analysis["shortest_steps"] is not None:
+                    if analysis["shortest_steps"] is not None and analysis["shortest_steps"] > 3:
                         escape = 1
                 if escape == 1:
                     print(f"{names[a]} -> {names[b]}")
@@ -1867,7 +1880,7 @@ class P2PCreateDaily(commands.Cog):
                     gamesDB_curs.execute('''INSERT INTO P2P_DailyMasterList ("Difficulty", "Lifelines", "LifelineUses", "StartID", "TargetID", "ShortestSteps", "ShortestRoute", "ShortestRouteStepCounts") 
                                             VALUES (?, ?, ?, ?, ?, ?, ?, ?)''', (difficulty, json.dumps([cid for cid, name in lifeline_names.items() if name in avail]), uses, a, b, analysis["shortest_steps"], json.dumps(analysis["shortest_route"]), json.dumps(analysis["routes_by_steps"])))
                     gamesDB_conn.commit()
-        gamesDB_conn.close()    
+        gamesDB_conn.close()  
         await interaction.response.send_message("Daily P2P challenge created!")
 
 class Poke2PokeDex(commands.Cog):
