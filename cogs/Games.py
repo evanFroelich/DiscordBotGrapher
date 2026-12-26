@@ -1623,6 +1623,35 @@ class PokemonPicker(PagedPicker):
             #embed.add_field(name="Lifelines", value=lifeline_text, inline=False)
             #await interaction.response.edit_message(embed=embed, view=view)
             await interaction.response.edit_message(embed=embed, view=view, attachments=[])
+            if self.difficulty == 0:
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "PracticeCompletions", type = 0)
+            elif self.difficulty == 1:
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "EasyCompletions", type = 0)
+            elif self.difficulty == 2:
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "MediumCompletions", type = 0)
+            elif self.difficulty == 3:
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "HardCompletions", type = 0)
+            if self.difficulty > 0:
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "DailyCompletions", type = 0)
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "best_streak", type = 1, args=[self.difficulty])
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "perfect_puzzle", type = 2)
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "perfect_puzzle", type = 1, args=[self.difficulty])
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "games_over_5", type = 1, args=[self.difficulty])
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "quick_finish", type = 2)
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "short_finish", type = 2)
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "lightning_finish", type = 2)
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "exact_42_finish", type = 2)
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "exact_67_finish", type = 2)
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "perfect_long_finish", type = 1, args=[self.difficulty])
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "perfect_quick_finish", type = 1, args=[self.difficulty])
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "perfect_short_finish", type = 1, args=[self.difficulty])
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "perfect_lightning_finish", type = 1, args=[self.difficulty])
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "over_5_long_finish", type = 1, args=[self.difficulty])
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "over_5_quick_finish", type = 1, args=[self.difficulty])
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "over_5_short_finish", type = 1, args=[self.difficulty])
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "over_5_lightning_finish", type = 1, args=[self.difficulty])
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "PokemonCount", type = 3)
+                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "ConnectorCount", type = 3)
             return
         view = ConnectionPicker(connection=pokemon['PokeID'], target_ID=self.target_id, target_name=self.target_name, steps=self.steps + [pokemon['Name']], stepCount=self.stepCount+1, path_id=self.path_id)
         stepsLabel = format_steps(self.steps + [pokemon['Name']])

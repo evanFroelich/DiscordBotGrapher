@@ -206,7 +206,7 @@ async def isAuthorized(userID: str, guildID: str, bot=None) -> bool:
         return False
     return False
 
-async def achievementTrigger(guildID: str, userID: str, eventType: str):
+async def achievementTrigger(guildID: str, userID: str, eventType: str, type: int = -1, args: list = []):
     gamesDB = "games.db"
     games_conn = sqlite3.connect(gamesDB)
     games_curs = games_conn.cursor()
@@ -218,8 +218,12 @@ async def achievementTrigger(guildID: str, userID: str, eventType: str):
         games_conn.close()
         return
     #get all achievements for this event type
-    games_curs.execute('''SELECT ID, Value, Name, Description, FlavorText, CompareType from AchievementDefinitions WHERE TriggerType=? AND ID NOT IN (SELECT AchievementID FROM UserAchievements WHERE GuildID=? AND UserID=?)''', (eventType, guildID, userID))
-    achievements = games_curs.fetchall()
+    if type == 1:
+        games_curs.execute('''SELECT ID, Value, Name, Description, FlavorText, CompareType, Args FROM AchievementDefinitions WHERE TriggerType=? AND Args=? AND ID NOT IN (SELECT AchievementID FROM UserAchievements WHERE GuildID=? AND UserID=?)''', (eventType, str(args[0]), guildID, userID))
+        achievements = games_curs.fetchall()
+    else:
+        games_curs.execute('''SELECT ID, Value, Name, Description, FlavorText, CompareType, Args FROM AchievementDefinitions WHERE TriggerType=? AND ID NOT IN (SELECT AchievementID FROM UserAchievements WHERE GuildID=? AND UserID=?)''', (eventType, guildID, userID))
+        achievements = games_curs.fetchall()
     embedList=[]
     if eventType == "LifetimeEarnings" or eventType == "CurrentBalance" or eventType == "TipsGiven" or eventType == "CoinFlipWins" or eventType == "CoinFlipEarnings" or eventType == "CoinFlipDoubleWins" or eventType == "AuctionHouseWinnings" or eventType == "AuctionHouseLosses" or eventType == "BlackjackWins" or eventType == "BlackjackEarnings" or eventType == "Blackjack21s" or eventType == "BlackjackLosses" or eventType == "CoinFlipLosses" or eventType == "BlackjackDefeats" or eventType == "BlackjackTies" or eventType == "BlackjackNat21s" or eventType == "BlackjackLongWins" or eventType == "BlackjackLongDefeats" or eventType == "BlackjackLongTies" or eventType == "Blackjack21Ties" or eventType == "CoinFlipDoubleDefeats":
         games_curs.execute(f'''SELECT {eventType} FROM GamblingUserStats WHERE GuildID=? AND UserID=?''', (guildID, userID))
@@ -241,6 +245,18 @@ async def achievementTrigger(guildID: str, userID: str, eventType: str):
         row = games_curs.fetchone()
     elif eventType == "WinsSpade" or eventType == "WinsHeart" or eventType == "WinsDiamond" or eventType == "WinsClub" or eventType == "PerfectRollSpade" or eventType == "PerfectRollHeart" or eventType == "PerfectRollDiamond" or eventType == "PerfectRollClub" or eventType == "MinRollSpade" or eventType == "MinRollHeart" or eventType == "MinRollDiamond" or eventType == "MinRollClub" or eventType == "D20Wins" or eventType == "FirstPlaceFinishes1v1" or eventType == "FirstPlaceFinishesLargeLobby" or eventType == "D20SpadeWins" or eventType == "D20HeartWins" or eventType == "D20DiamondWins" or eventType == "D20ClubWins":
         games_curs.execute(f'''SELECT {eventType} FROM RankedDiceStatsLifetimeView WHERE GuildID=? AND UserID=?''', (guildID, userID))
+        row = games_curs.fetchone()
+    elif type == 0:
+        games_curs.execute(f'''SELECT {eventType} FROM P2P_GeneralPuzzleStatsView WHERE GuildID=? AND UserID=?''', (guildID, userID))
+        row = games_curs.fetchone()
+    elif type == 1:
+        games_curs.execute(f'''SELECT {eventType} FROM P2P_PuzzleStatsView WHERE GuildID=? AND UserID=? and Difficulty=?''', (guildID, userID, int(args[0])))
+        row = games_curs.fetchone()
+    elif type == 2:
+        games_curs.execute(f'''SELECT COALESCE(SUM({eventType}), 0) FROM P2P_PuzzleStatsView WHERE GuildID=? AND UserID=?''', (guildID, userID))
+        row = games_curs.fetchone()
+    elif type == 3:
+        games_curs.execute(f'''SELECT {eventType} FROM P2P_DexStatsView WHERE GuildID=? AND UserID=?''', (guildID, userID))
         row = games_curs.fetchone()
     if row:
         userValue = int(row[0])
