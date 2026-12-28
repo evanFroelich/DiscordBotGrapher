@@ -1634,7 +1634,7 @@ class PokemonPicker(PagedPicker):
             if self.difficulty > 0:
                 await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "DailyCompletions", type = 0)
                 await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "best_streak", type = 1, args=[self.difficulty])
-                await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "perfect_puzzle", type = 2)
+                #await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "perfect_puzzle", type = 2)
                 await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "perfect_puzzle", type = 1, args=[self.difficulty])
                 await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "games_over_5", type = 1, args=[self.difficulty])
                 await achievementTrigger(guildID=interaction.guild.id, userID=interaction.user.id, eventType = "quick_finish", type = 2)
