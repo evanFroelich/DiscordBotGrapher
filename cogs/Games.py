@@ -249,14 +249,15 @@ class GameSettingsSet(commands.Cog):
     @app_commands.describe(questionchance="The base chance that a random question will be asked in chat following a users message. .1=10% 1=100%")
     @app_commands.describe(flagshamechannel="Flag to enable or disable the shame channel feature. 1 is on 0 is off")
     @app_commands.describe(shamechannel="Channel ID for the shame channel where incorrect answers are posted")
-    @app_commands.describe(flagignoredchannels=" 1 is on 0 is off")
+    @app_commands.describe(flagignoredchannels=" 0 is off, 1 is blacklist, 2 is whitelist")
     @app_commands.describe(ignoredchannels="Channel ID for the ignored channels to add or remove")
+    @app_commands.describe(whitelistchannels="Channel ID for the whitelist channels to add or remove")
     @app_commands.describe(flaggoofsgaffs="Flag to enable chat response goofs and gaffs. 1 is on 0 is off")
     @app_commands.describe(flagachievements="Flag to enable or disable achievements. 1 is on 0 is off")
-    async def gamesettingscommandset(self, interaction: discord.Interaction, numberofquestionsperday: int = None, questiontimeout: int = None, pipchance: float = None, questionchance: float = None, flagshamechannel: int = None, shamechannel: str = None, flagignoredchannels: int = None, ignoredchannels: str = None, flaggoofsgaffs: int = None, flagachievements: int = None):
+    async def gamesettingscommandset(self, interaction: discord.Interaction, numberofquestionsperday: int = None, questiontimeout: int = None, pipchance: float = None, questionchance: float = None, flagshamechannel: int = None, shamechannel: str = None, flagignoredchannels: int = None, ignoredchannels: str = None, whitelistchannels: str = None, flaggoofsgaffs: int = None, flagachievements: int = None):
         games_conn=sqlite3.connect("games.db",timeout=10)
         games_curs = games_conn.cursor()
-        games_curs.execute('''INSERT INTO CommandLog (GuildID, UserID, CommandName, CommandParameters) VALUES (?, ?, ?, ?)''', (interaction.guild.id, interaction.user.id, "game-settings-set", f"'numberofquestionsperday': {numberofquestionsperday}, 'questiontimeout': {questiontimeout}, 'pipchance': {pipchance}, 'questionchance': {questionchance}, 'flagshamechannel': {flagshamechannel}, 'shamechannel': {shamechannel}, 'flagignoredchannels': {flagignoredchannels}, 'ignoredchannels': {ignoredchannels}, 'flaggoofsgaffs': {flaggoofsgaffs}, 'flagachievements': {flagachievements}'"))
+        games_curs.execute('''INSERT INTO CommandLog (GuildID, UserID, CommandName, CommandParameters) VALUES (?, ?, ?, ?)''', (interaction.guild.id, interaction.user.id, "game-settings-set", f"'numberofquestionsperday': {numberofquestionsperday}, 'questiontimeout': {questiontimeout}, 'pipchance': {pipchance}, 'questionchance': {questionchance}, 'flagshamechannel': {flagshamechannel}, 'shamechannel': {shamechannel}, 'whitelistchannels': {whitelistchannels}, 'flagignoredchannels': {flagignoredchannels}, 'ignoredchannels': {ignoredchannels}, 'flaggoofsgaffs': {flaggoofsgaffs}, 'flagachievements': {flagachievements}'"))
         games_conn.commit()
         games_curs.close()
         games_conn.close()
@@ -306,15 +307,15 @@ class GameSettingsSet(commands.Cog):
                 games_curs.execute("UPDATE ServerSettings SET ShameChannel = ? WHERE GuildID = ?", (shamechannel, interaction.guild.id))
                 changedSettings+=f"Shame channel updated to <#{shamechannel}>\n"
         if flagignoredchannels is not None:
-            if flagignoredchannels not in [0, 1]:
-                errorString+=f"Flag ignored channels must be 0 or 1 to represent off or on.\n"
+            if flagignoredchannels not in [0, 1, 2]:
+                errorString+=f"Flag ignored channels must be 0, 1, or 2 to represent off, on, or whitelist mode.\n"
             else:
                 games_curs.execute("UPDATE ServerSettings SET FlagIgnoredChannels = ? WHERE GuildID = ?", (flagignoredchannels, interaction.guild.id))
                 changedSettings+=f"Ignored channels flag updated to {flagignoredchannels}\n"
         if ignoredchannels is not None:
             #check to see if the id is a valid channel in this server
-            if int(ignoredchannels) not in [channel.id for channel in interaction.guild.text_channels]:
-                errorString+=f"Ignored channels must be valid text channels in this server.\n"
+            if int(ignoredchannels) not in [channel.id for channel in interaction.guild.text_channels] and int(ignoredchannels) not in [thread.id for thread in interaction.guild.threads]:
+                errorString+=f"Ignored channels must be valid text channels or threads in this server.\n"
             else:
                 #pull list from db and turn the string back into a list
                 games_curs.execute("SELECT IgnoredChannels FROM ServerSettings WHERE GuildID = ?", (interaction.guild.id,))
@@ -336,6 +337,32 @@ class GameSettingsSet(commands.Cog):
                     ignoredchannels_json = json.dumps([ignoredchannels])
                     games_curs.execute("UPDATE ServerSettings SET IgnoredChannels = ? WHERE GuildID = ?", (ignoredchannels_json, interaction.guild.id))
                     changedSettings+=f"Ignored channels set to <#{ignoredchannels}>\n"
+
+        if whitelistchannels is not None:
+            #check to see if the id is a valid channel in this server
+            if int(whitelistchannels) not in [channel.id for channel in interaction.guild.text_channels] and int(whitelistchannels) not in [thread.id for thread in interaction.guild.threads]:
+                errorString+=f"Whitelist channels must be valid text channels in this server.\n"
+            else:
+                #pull list from db and turn the string back into a list
+                games_curs.execute("SELECT WhitelistChannels FROM ServerSettings WHERE GuildID = ?", (interaction.guild.id,))
+                result = games_curs.fetchone()
+                if result and result[0]:
+                    whitelistchannels_list = json.loads(result[0])
+                    if whitelistchannels not in whitelistchannels_list:
+                        whitelistchannels_list.append(whitelistchannels)
+                        whitelistchannels_json=json.dumps(whitelistchannels_list)
+                        #whitelistchannels = json.dumps(whitelistchannels_list)
+                        games_curs.execute("UPDATE ServerSettings SET WhitelistChannels = ? WHERE GuildID = ?", (whitelistchannels_json, interaction.guild.id))
+                        changedSettings+=f"Whitelist channels added <#{whitelistchannels}>\n"
+                    else:
+                        whitelistchannels_list.remove(whitelistchannels)
+                        whitelistchannels_json = json.dumps(whitelistchannels_list)
+                        games_curs.execute("UPDATE ServerSettings SET WhitelistChannels = ? WHERE GuildID = ?", (whitelistchannels_json, interaction.guild.id))
+                        changedSettings+=f"Whitelist channels removed <#{whitelistchannels}>\n"
+                else:
+                    whitelistchannels_json = json.dumps([whitelistchannels])
+                    games_curs.execute("UPDATE ServerSettings SET WhitelistChannels = ? WHERE GuildID = ?", (whitelistchannels_json, interaction.guild.id))
+                    changedSettings+=f"Whitelist channels set to <#{whitelistchannels}>\n"
 
         if flaggoofsgaffs is not None:
             if flaggoofsgaffs not in [0, 1]:

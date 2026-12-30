@@ -122,15 +122,21 @@ async def checkIgnoredChannels(channelID: str, guildID: str) -> bool:
     channelID_str = str(channelID)
     gameDB = "games.db"
     games_conn = sqlite3.connect(gameDB)
+    games_conn.row_factory = sqlite3.Row
     games_curs = games_conn.cursor()
-    games_curs.execute('''SELECT IgnoredChannels FROM ServerSettings WHERE GuildID=?''', (guildID,))
+    games_curs.execute('''SELECT FlagIgnoredChannels, IgnoredChannels, WhitelistChannels FROM ServerSettings WHERE GuildID=?''', (guildID,))
     ignoredchannels = games_curs.fetchone()
     channelList = []
-    if ignoredchannels is not None and ignoredchannels[0] is not None:
-        channelList=json.loads(ignoredchannels[0])
+    if ignoredchannels is not None and ignoredchannels["FlagIgnoredChannels"] is not None:
+        channelList=json.loads(ignoredchannels["IgnoredChannels"])
+    whitelistList = []
+    if ignoredchannels is not None and ignoredchannels["WhitelistChannels"] is not None:
+        whitelistList=json.loads(ignoredchannels["WhitelistChannels"])
     games_conn.close()
 
-    if channelID_str in channelList:
+    if ignoredchannels["FlagIgnoredChannels"] == 1 and channelID_str in channelList:
+        return True
+    elif ignoredchannels["FlagIgnoredChannels"] == 2 and whitelistList and channelID_str not in whitelistList:
         return True
     return False
 
