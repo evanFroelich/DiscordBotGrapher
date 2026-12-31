@@ -1577,10 +1577,12 @@ class PokemonPicker(PagedPicker):
         gamesDB_conn = sqlite3.connect("games.db", timeout=10)
         gamesDB_conn.row_factory = sqlite3.Row
         gamesDB_curs = gamesDB_conn.cursor()
-        connectors = get_pokemon_for_connectors(gamesDB_curs, connection)
+        connectors = get_pokemon_for_connectors(gamesDB_curs, connection, self.path_id)
         gamesDB_curs.close()
         gamesDB_conn.close()
-        super().__init__([(p['Name'], str(p['PokeID'])) for p in connectors])
+        CAUGHTEMOJI = "<:caught:1588307767142383668>"
+        UNCAUGHTEMOJI = "<:uncaught:1588307809299079299>"
+        super().__init__([(p['Name'], str(p['PokeID']), CAUGHTEMOJI if p['owned'] else UNCAUGHTEMOJI) for p in connectors])
 
     async def on_go(self, interaction, value, label):
         selected_id = int(value)
@@ -1797,7 +1799,14 @@ def get_connector_options(cursor, pokemon_id, pathID):
     #                              WHERE j.value = ?)
     #                ORDER BY ci.SortOrder, json_extract(c.Variant, '$[0]'), c.Name, c.ID''', (*allowed_types, pokemon_id))
 
-    cursor.execute(f'''SELECT c.ID, c.Type, c.Name, c.Variant
+    cursor.execute(f'''SELECT c.ID, c.Type, c.Name, c.Variant,
+                    EXISTS (SELECT 1
+                        FROM P2P_PathTracker pt
+                        JOIN P2P_DexEntries d ON d.GuildID = pt.GuildID AND d.UserID = pt.UserID
+                        WHERE pt.ID = ?
+                        AND d.PathComplete = 1
+                        AND LOWER(d.PCSwitch) = 'connectors'
+                        AND d.EntityID = c.ID) AS owned
                    FROM P2P_Connectors c
                    JOIN P2P_ConnectorInfo ci ON lower(ci.Name) = lower(c.Type)
                    WHERE lower(c.Type) IN ({placeholders})
@@ -1807,14 +1816,17 @@ def get_connector_options(cursor, pokemon_id, pathID):
                    ORDER BY ci.SortOrder,
                             (SELECT MIN(g.SortOrder) FROM json_each(c.Variant) v
                              JOIN P2P_Games g ON g.ID = v.value),
-                            c.Name, c.ID''', (*allowed_types, pokemon_id))
+                            c.Name, c.ID''', (pathID, *allowed_types, pokemon_id))
 
     groups = {}
     for row in cursor.fetchall():
-        g = groups.setdefault((row['Type'], row['Name']), {'ids': [], 'games': set()})
+        g = groups.setdefault((row['Type'], row['Name']), {'ids': [], 'games': set(), 'owned': False})
         g['ids'].append(row['ID'])
         g['games'].update(json.loads(row['Variant']))
+        g['owned'] = g['owned'] or bool(row['owned'])
 
+    CAUGHTEMOJI = "<:caught:1588307767142383668>"
+    UNCAUGHTEMOJI = "<:uncaught:1588307809299079299>"
     options = []
     for (ctype, name), g in groups.items():
         known = [i for i in g['games'] if i in games_by_id]       # skip any ID missing from P2P_Games
@@ -1827,20 +1839,28 @@ def get_connector_options(cursor, pokemon_id, pathID):
             label = f"{ctype}"
         else:
             label = f"{name} {ctype}" + (f" ({', '.join(games)})" if games else "")
+        labelEmoji = CAUGHTEMOJI if g['owned'] else UNCAUGHTEMOJI
         #options.append((label[:100], str(g['ids'][0])))
-        options.append((label[:100], str(g['ids'][0]), "🛟" if ctype.lower() in lifeline_types else None))
+        options.append((label[:100], str(g['ids'][0]), "🛟" if ctype.lower() in lifeline_types else labelEmoji))
     return options
 
 
-def get_pokemon_for_connectors(cursor, connector_id):
-    cursor.execute('''SELECT DISTINCT p.PokeID, p.Name
+def get_pokemon_for_connectors(cursor, connector_id, pathID):
+    cursor.execute('''SELECT DISTINCT p.PokeID, p.Name,
+                    EXISTS (SELECT 1
+                        FROM P2P_PathTracker pt
+                        JOIN P2P_DexEntries d ON d.GuildID = pt.GuildID AND d.UserID = pt.UserID
+                        WHERE pt.ID = ?
+                        AND d.PathComplete = 1
+                        AND LOWER(d.PCSwitch) = 'pokemon'
+                        AND d.EntityID = p.PokeID) AS owned
                       FROM P2P_Connectors sel
                       JOIN P2P_Connectors c ON c.Type = sel.Type AND c.Name = sel.Name
                       JOIN json_each(c.ConnectionList) j
                       JOIN P2P_Pokemon p ON p.PokeID = j.value
                       WHERE sel.ID = ?
                       AND c.Visibility = 1
-                      ORDER BY p.PokeID''', (int(connector_id),))
+                      ORDER BY p.PokeID''', (int(pathID), int(connector_id)))
     return cursor.fetchall()
 
 class P2PCreateDaily(commands.Cog):

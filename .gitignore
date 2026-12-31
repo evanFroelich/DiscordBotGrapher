@@ -32,3 +32,6 @@ sql/p2pmore.sql
 sql/p2pgenstats.sql
 sql/p2pStatsAchievements.sql
 sql/tempachieves.sql
+games.db.bak
+*.csv
+remove_spawns.py
