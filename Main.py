@@ -171,7 +171,7 @@ async def create_daily_p2p_matches():
                                   THEN c.Type || '|' || c.Name END) AS count_b
                 FROM P2P_Connectors c
                 JOIN P2P_ConnectorInfo ci ON LOWER(ci.Name) = LOWER(c.Type)
-                WHERE ci.Tier = 0''', (a, b))
+                WHERE ci.Tier = 0 and c.Visibility = 1''', (a, b))
             firstOrderConnections = gamesDB_curs.fetchone()
             #print(f"{names[a]} -> {names[b]}")
             row = make_daily_row(difficulty, tiers, start=a, target=b)
@@ -187,10 +187,10 @@ async def create_daily_p2p_matches():
                 if analysis["shortest_steps"] is not None:
                     escape = 1
             elif difficulty == 1:
-                if baseClearAnalysis["shortest_steps"] is not None and baseClearAnalysis["shortest_steps"] < 3 and baseClearAnalysis["shortest_steps"] > 1 and analysis["shortest_steps"] > 1 and baseClearAnalysis["routes_by_steps"][2] >= 5 and int(firstOrderConnections[0]) >= 3 and int(firstOrderConnections[1]) >= 3:
+                if baseClearAnalysis["shortest_steps"] is not None and baseClearAnalysis["shortest_steps"] < 3 and baseClearAnalysis["shortest_steps"] > 1 and analysis["shortest_steps"] >= baseClearAnalysis["shortest_steps"] and baseClearAnalysis["routes_by_steps"][2] >= 5 and int(firstOrderConnections[0]) >= 3 and int(firstOrderConnections[1]) >= 3:
                     escape = 1
             elif difficulty == 2:
-                if baseClearAnalysis["shortest_steps"] is not None and baseClearAnalysis["shortest_steps"] < 5 and baseClearAnalysis["shortest_steps"] > 1 and analysis["shortest_steps"] > 1 and int(firstOrderConnections[0]) >= 3 and int(firstOrderConnections[1]) >= 3:
+                if baseClearAnalysis["shortest_steps"] is not None and baseClearAnalysis["shortest_steps"] < 5 and baseClearAnalysis["shortest_steps"] > 1 and analysis["shortest_steps"] >= baseClearAnalysis["shortest_steps"] and int(firstOrderConnections[0]) >= 3 and int(firstOrderConnections[1]) >= 3:
                     escape = 1
             elif difficulty == 3:
                 if analysis["shortest_steps"] is not None and analysis["shortest_steps"] > 3:
@@ -644,7 +644,7 @@ class MyClient(commands.Bot):
 
         
 
-        await self.tree.sync()
+        #await self.tree.sync()
         print('synced')
 
     async def on_thread_create(self,thread):
