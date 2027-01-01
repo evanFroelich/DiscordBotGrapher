@@ -1012,7 +1012,7 @@ def make_daily_row(difficulty, tiers, start=None, target=None, rng=random):
             "StartID": start, "TargetID": target}
 
 
-def bfs(start, goal, pokemon_to_connectors, connector_members, rules, max_steps=4):
+def bfs(start, goal, pokemon_to_connectors, connector_members, rules, max_steps=5):
     """Shortest legal route from start to goal in at most max_steps steps (helper for analyze).
  
     Returns None if there is none, else a dict with the step count, how many shortest routes
@@ -1150,8 +1150,8 @@ def describe(result, names, rules=None):
             a, b = route["pokemon"][i], route["pokemon"][i + 1]
             mark = "  (lifeline)" if rules and rules.is_lifeline(conn) else ""
             lines.append(f"{names[a]} -> {conn[0]} {conn[1]} -> {names[b]}{mark}")
-    lines.append("Routes by number of steps: " +
-                 ", ".join(f"{k}: {v}" for k, v in result["routes_by_steps"].items()))
+    lines.append("Unique routes by number of steps:\n" +
+                 "\n".join(f"{k}: {v:,}" for k, v in result["routes_by_steps"].items()))
     return "\n".join(lines)
 
 

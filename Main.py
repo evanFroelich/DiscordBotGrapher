@@ -19,6 +19,8 @@ from cogs.Trivia import questionSpawner, QuestionStealButton
 
 
 MIN_PLAYERS_FOR_UNIQUENESS = 2     # below this, nobody is penalized
+MAX_STEPS = 6
+
 
 def uniqueness_penalty(steps, step_players, total_players):
     """0-99 points. steps = this game's step keys, step_players = {step key: set of UserIDs who took it}."""
@@ -181,8 +183,8 @@ async def create_daily_p2p_matches():
             avail = [lifeline_names[i] for i in json.loads(row["Lifelines"])]
             uses = "unlimited" if rules.infinite else rules.budget
             #check if shortest_steps is none
-            analysis = analyze(a, b, p2c, members, rules, max_steps=5)
-            baseClearAnalysis = analyze(a, b, p2c, members, baseClearRules, max_steps=5)
+            analysis = analyze(a, b, p2c, members, rules, max_steps=MAX_STEPS)
+            baseClearAnalysis = analyze(a, b, p2c, members, baseClearRules, max_steps=MAX_STEPS)
             if difficulty == 0:#doesnt exist
                 if analysis["shortest_steps"] is not None:
                     escape = 1

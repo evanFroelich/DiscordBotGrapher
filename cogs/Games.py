@@ -15,6 +15,7 @@ import os
 import unicodedata
 from Helpers.Helpers import create_user_db_entry, numToGrade, delete_later, isAuthorized, achievementTrigger, achievement_leaderboard_generator, auction_house_command, ButtonLockout, rank_number_to_rank_name, leaderboard_generator, generate_yesterdays_doku_data, load_graph, load_tiers, Rules, make_daily_row, bfs, analyze, describe
 
+MAX_STEPS = 6
 
 class GradeReport(commands.Cog):
     def __init__(self, client: commands.Bot):
@@ -1266,8 +1267,8 @@ class StartP2PButton(discord.ui.Button):
                 lifelines = lifelines_list
                 lifeline_uses = -1 if rules.infinite else rules.budget
                 #check if shortest_steps is none
-                analysis = analyze(a, b, p2c, members, rules, max_steps=5)
-                altAnalysis = analyze(a, b, p2c, members, altRules, max_steps=10)
+                analysis = analyze(a, b, p2c, members, rules, max_steps=MAX_STEPS)
+                altAnalysis = analyze(a, b, p2c, members, altRules, max_steps=MAX_STEPS)
                 if altAnalysis["shortest_steps"] is not None:
                     escape = 1
                     parSteps = altAnalysis["shortest_steps"]
@@ -1743,7 +1744,7 @@ class ShowShortestPathButton(discord.ui.Button):
         lifeline_names = {cid: name for name, (cid, tier) in tiers.items() if tier == 1}
         row = make_daily_row(3, tiers, start=boundsIDs['StartID'], target=boundsIDs['TargetID'])
         rules = Rules(row, tiers)
-        analysis = analyze(boundsIDs['StartID'], boundsIDs['TargetID'], p2c, members, rules, max_steps=5)
+        analysis = analyze(boundsIDs['StartID'], boundsIDs['TargetID'], p2c, members, rules, max_steps=MAX_STEPS)
         gamesDB_conn.close()
         embed = discord.Embed(
             title="Game Info",
@@ -1904,8 +1905,8 @@ class P2PCreateDaily(commands.Cog):
                 avail = [lifeline_names[i] for i in json.loads(row["Lifelines"])]
                 uses = "unlimited" if rules.infinite else rules.budget
                 #check if shortest_steps is none
-                analysis = analyze(a, b, p2c, members, rules, max_steps=5)
-                baseClearAnalysis = analyze(a, b, p2c, members, baseClearRules, max_steps=5)
+                analysis = analyze(a, b, p2c, members, rules, max_steps=MAX_STEPS)
+                baseClearAnalysis = analyze(a, b, p2c, members, baseClearRules, max_steps=MAX_STEPS)
                 if difficulty == 0:#doesnt exist
                     if analysis["shortest_steps"] is not None:
                         escape = 1
